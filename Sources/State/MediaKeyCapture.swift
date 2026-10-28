@@ -78,9 +78,18 @@ final class MediaKeyCapture: @unchecked Sendable {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        guard type.rawValue == 14, let ns = NSEvent(cgEvent: event),
-              MixerMediaKey.shouldConsume(eventType: type.rawValue, subtype: ns.subtype.rawValue, data: ns.data1) else { return Unmanaged.passUnretained(event) }
-        if let keyAction = MixerMediaKey.action(ns.data1) { action(keyAction) }
+        guard type.rawValue == 14 else { return Unmanaged.passUnretained(event) }
+        let (subtype, data) = Self.systemDefinedFields(event)
+        guard MixerMediaKey.shouldConsume(eventType: type.rawValue, subtype: subtype, data: data) else { return Unmanaged.passUnretained(event) }
+        if let keyAction = MixerMediaKey.action(data) { action(keyAction) }
         return nil
+    }
+    /// Reads NSEvent.subtype / data1 straight from the CGEvent. NSEvent(cgEvent:) must not be
+    /// used on this thread: for Caps Lock events (e.g. IOHIDSetModifierLockState) HIToolbox
+    /// asserts that it runs on the main queue and the process traps.
+    static func systemDefinedFields(_ event: CGEvent) -> (subtype: Int16, data1: Int) {
+        let subtype = event.getIntegerValueField(CGEventField(rawValue: 99)!)
+        let data1 = event.getIntegerValueField(CGEventField(rawValue: 149)!)
+        return (Int16(truncatingIfNeeded: subtype), Int(data1))
     }
 }

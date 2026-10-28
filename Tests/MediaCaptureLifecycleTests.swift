@@ -14,6 +14,12 @@ import AppKit
         precondition(Date().timeIntervalSince(start) < 0.05, "Capture stop must not wait for an event-tap thread")
         precondition(capture.status == .stopped)
         for _ in 0..<10 { let pending = MediaKeyCapture { _ in }; pending.stop() }
-        print("Capture starts without the UI run loop; shutdown is nonblocking and idempotent")
+        // The tap reads system-defined fields without NSEvent; they must match AppKit's view.
+        for (subtype, data1) in [(Int16(8), 0x0a00), (8, (1 << 16) | 0x0b00), (8, (7 << 16) | 0x0a01), (7, 0x12340a55)] {
+            let ns = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: subtype, data1: data1, data2: -1)!
+            let fields = MediaKeyCapture.systemDefinedFields(ns.cgEvent!)
+            precondition(fields.subtype == subtype && fields.data1 == data1, "\(fields)")
+        }
+        print("Capture starts without the UI run loop; shutdown is nonblocking and idempotent; system-defined fields read without NSEvent")
     }
 }
