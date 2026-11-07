@@ -107,6 +107,9 @@ public final class AppState: ObservableObject {
     private var meterTimer: Timer?
     @Published public var insertStatus: [UUID: String] = [:]
     @Published public var insertSideChannels: [UUID: Int] = [:]
+    /// Para-out part names a plugin publishes, e.g. ["Drums","Bass","Other","Vocals"].
+    /// Empty for an ordinary effect, which is most of them.
+    @Published public var insertPartNames: [UUID: [String]] = [:]
     @Published public var latencyCompensationEnabled = true
     @Published public var outputBusAlignmentEnabled = true
     @Published public var sidechainAlignmentEnabled = true
@@ -967,6 +970,22 @@ extension AppState {
         engine.inserts = engine.inserts // Republish: the snapshot captures sidechain routing.
         saveSettings()
     }
+    /// Para-out: send one of the plugin's part buses to a bus, or nowhere.
+    ///
+    /// Parts are pre-fader, so this is a send and not a diversion: the plugin's
+    /// main output carries on down the strip it sits on. To hear only the parts
+    /// at their destinations, turn the plugin's own mix faders down.
+    public func setInsertPartRoute(target: InsertTarget, id: UUID, part: Int, bus: BusID?) {
+        guard part >= 0, let slot = hostedInsert(target, id) else { return }
+        let count = max(slot.partCount, part + 1)
+        var routes = slot.config.partRoutes ?? []
+        while routes.count < count { routes.append(nil) }
+        routes[part] = bus
+        slot.config.partRoutes = routes
+        if let index = insertConfigs[target]?.firstIndex(where: { $0.id == id }) { insertConfigs[target]?[index].partRoutes = routes }
+        engine.inserts = engine.inserts // Republish: the snapshot captures part routing.
+        saveSettings()
+    }
     public func retryInsert(target: InsertTarget, id: UUID) {
         restartInsert(target: target, id: id)
         refreshPlugins()
@@ -994,6 +1013,8 @@ extension AppState {
                 } else if code == 0 { pluginFaultSince[id] = nil }
                 if insertStatus[id] != slot.status { insertStatus[id] = slot.status }
                 if insertSideChannels[id] != slot.sidechainChannels { insertSideChannels[id] = slot.sidechainChannels }
+                let parts = (0..<slot.partCount).map { slot.partName($0) }
+                if insertPartNames[id] != parts { insertPartNames[id] = parts }
                 if insertHasBypassParameter[id] != slot.hasBypassParameter { insertHasBypassParameter[id] = slot.hasBypassParameter }
                 if let index = insertConfigs[target]?.firstIndex(where: { $0.id == id }), insertConfigs[target]?[index] != slot.config {
                     insertConfigs[target]?[index] = slot.config; changed = true

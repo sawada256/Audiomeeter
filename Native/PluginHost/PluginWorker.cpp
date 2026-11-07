@@ -25,7 +25,9 @@ void vm_juce_restore(void*,const char*);
 int vm_juce_latency(void*);
 int vm_juce_side_channels(void*);
 int vm_juce_editor_visible(void*);
-void vm_juce_process_ex(void*,float*,const float*,int,const uint32_t*,int,int);
+void vm_juce_process_ex(void*,float*,const float*,int,const uint32_t*,int,int,float*,int);
+int vm_juce_part_count(void*);
+void vm_juce_part_name(void*,int,char*,int);
 int vm_juce_has_bypass(void*);
 void vm_juce_set_parameter(void*,int,float);
 const char* vm_juce_parameters(void*);
@@ -96,6 +98,10 @@ public:
         if(latency<0||latency>VMW_MAX_LATENCY) { __atomic_store_n(&shared->ready,2,__ATOMIC_RELEASE);quit();return; }
         __atomic_store_n(&shared->latency,(uint32_t)latency,__ATOMIC_RELEASE);
         __atomic_store_n(&shared->sideChannels,(uint32_t)vm_juce_side_channels(plugin),__ATOMIC_RELEASE);
+        // Para-out parts, published once: the bus layout is fixed at load.
+        const int parts=jlimit(0,(int)VMW_MAX_PARTS,vm_juce_part_count(plugin));
+        for(int i=0;i<parts;++i) vm_juce_part_name(plugin,i,shared->partNames[i],VMW_PART_NAME);
+        __atomic_store_n(&shared->partCount,(uint32_t)parts,__ATOMIC_RELEASE);
         __atomic_store_n(&shared->hasBypassParameter,(uint32_t)vm_juce_has_bypass(plugin),__ATOMIC_RELEASE);
         // Plugin-UI edits are reported so the host can offer "learn last touched parameter".
         vm_juce_set_touch_callback(plugin,[](void* context,int index) {
@@ -132,7 +138,8 @@ public:
             write=__atomic_load_n(&shared->midiWrite,__ATOMIC_ACQUIRE); read=__atomic_load_n(&shared->midiRead,__ATOMIC_RELAXED);
             for(;read!=write&&midiCount<VMW_MIDI_EVENTS;++read) midiScratch[midiCount++]=shared->midi[read%VMW_MIDI_EVENTS];
             __atomic_store_n(&shared->midiRead,read,__ATOMIC_RELEASE);
-            vm_juce_process_ex(plugin,next->output,next->side,shared->quantum,midiScratch,midiCount,(int)__atomic_load_n(&shared->bypass,__ATOMIC_ACQUIRE));
+            vm_juce_process_ex(plugin,next->output,next->side,shared->quantum,midiScratch,midiCount,(int)__atomic_load_n(&shared->bypass,__ATOMIC_ACQUIRE),
+                               next->parts,(int)__atomic_load_n(&shared->partCount,__ATOMIC_ACQUIRE));
             mach_timebase_info_data_t base; mach_timebase_info(&base);
             __atomic_store_n(&shared->renderMicros,(uint32_t)((mach_absolute_time()-begin)*base.numer/jmax(1u,base.denom)/1000),__ATOMIC_RELEASE);
             int latency=vm_juce_latency(plugin);

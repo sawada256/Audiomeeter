@@ -218,6 +218,27 @@ struct InsertRackView: View {
                                             .font(.caption.monospaced()).foregroundStyle(.secondary)
                                     }
                                 }
+                                if let parts = appState.insertPartNames[slot.id], !parts.isEmpty {
+                                    // Para-out. One row per part the plugin publishes, each
+                                    // with its own destination. Sends are pre-fader, so a part
+                                    // still reaches its bus when it is muted in the plugin.
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(L10n.text("パラアウト（送り先）")).font(.caption.bold()).foregroundStyle(.secondary)
+                                        ForEach(Array(parts.enumerated()), id: \.offset) { index, name in
+                                            Picker(name, selection: Binding<Int>(
+                                                get: { slot.partRoute(index)?.rawValue ?? -1 },
+                                                set: { appState.setInsertPartRoute(target: target, id: slot.id, part: index,
+                                                                                   bus: $0 < 0 ? nil : BusID(rawValue: $0)) })) {
+                                                Text(L10n.text("送らない")).tag(-1)
+                                                // A bus insert runs after its bus is summed, so a send to
+                                                // its own bus would arrive too late and be dropped.
+                                                ForEach(appState.visibleBuses.filter { target != .bus($0) }) { bus in Text(bus.name).tag(bus.rawValue) }
+                                            }.frame(width: 260)
+                                        }
+                                        Text(L10n.text("送りはフェーダー前です。プラグイン側でミュートしても送り先には届きます。"))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                                 if let status = appState.insertStatus[slot.id], !status.isEmpty {
                                     HStack { Text(status).font(.caption).foregroundStyle(.secondary); Spacer(); Button(L10n.text("再読込")) { appState.retryInsert(target: target, id: slot.id) } }
                                 }

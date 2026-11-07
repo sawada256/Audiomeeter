@@ -1,4 +1,5 @@
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "../Realtime/include/VMWorkerProtocol.h"
 #include <cstring>
 using namespace juce;
 extern "C" void vm_configure_editor_clicks(void*,void*);
@@ -63,6 +64,7 @@ struct Plugin {
 };
 }
 extern "C" {
+int vm_juce_part_count(void*);
 void* vm_juce_create_named(const char* path, const char* identifier, double rate, int block, char* error, int errorSize) {
     initialiseJuce_GUI();
     VST3PluginFormat format;
@@ -77,20 +79,32 @@ void* vm_juce_create_named(const char* path, const char* identifier, double rate
         auto original = instance->getBusesLayout();
         if (original.inputBuses.isEmpty() || original.outputBuses.isEmpty()) continue;
         bool accepted = false;
-        for (int mainChannels : {2, 1}) {
-            auto layout = original;
-            layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-            layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-            for (int bus=1; bus<layout.inputBuses.size(); ++bus) {
-                auto channels = instance->getBus(true, bus)->getDefaultLayout();
-                layout.inputBuses.getReference(bus) = channels.isDisabled() ? AudioChannelSet::stereo() : channels;
+        // Auxiliary OUTPUT buses are the para-out parts. Only a plugin that follows
+        // the para-out convention (main output named "Mix") gets them enabled, and
+        // it still falls back to disabled. Other plugins may route audio away from
+        // the main bus when an aux output is on, so they load exactly as before.
+        const bool paraOut = instance->getBusCount(false) > 1 && instance->getBus(false, 0)->getName() == "Mix";
+        for (int wantParts : {1, 0}) {
+            if (wantParts && !paraOut) continue;
+            for (int mainChannels : {2, 1}) {
+                auto layout = original;
+                layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+                layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+                for (int bus=1; bus<layout.inputBuses.size(); ++bus) {
+                    auto channels = instance->getBus(true, bus)->getDefaultLayout();
+                    layout.inputBuses.getReference(bus) = channels.isDisabled() ? AudioChannelSet::stereo() : channels;
+                }
+                for (int bus=1; bus<layout.outputBuses.size(); ++bus)
+                    layout.outputBuses.getReference(bus) = wantParts && bus <= VMW_MAX_PARTS
+                                                               ? AudioChannelSet::stereo()
+                                                               : AudioChannelSet::disabled();
+                if (instance->setBusesLayout(layout)) { accepted = true; break; }
+                layout = original;
+                layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+                layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+                if (wantParts == 0 && instance->setBusesLayout(layout)) { accepted = true; break; }
             }
-            for (int bus=1; bus<layout.outputBuses.size(); ++bus) layout.outputBuses.getReference(bus) = AudioChannelSet::disabled();
-            if (instance->setBusesLayout(layout)) { accepted = true; break; }
-            layout = original;
-            layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-            layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-            if (instance->setBusesLayout(layout)) { accepted = true; break; }
+            if (accepted) break;
         }
         if (!accepted || instance->getMainBusNumInputChannels()>2 || instance->getMainBusNumOutputChannels()>2 || instance->getTotalNumInputChannels()>32 || instance->getTotalNumOutputChannels()>32) {
             message = "A mono/stereo main bus with up to 32 auxiliary channels is required."; continue;
@@ -156,7 +170,11 @@ void vm_juce_process_side(void* p, float* audio, const float* side, int frames) 
 }
 void vm_juce_process(void* p,float* audio,int frames) { vm_juce_process_side(p,audio,nullptr,frames); }
 // Full render entry used by the worker: MIDI input and latency-preserving soft bypass.
-void vm_juce_process_ex(void* p,float* audio,const float* side,int frames,const uint32_t* midi,int midiCount,int softBypass) {
+// `parts` receives the plugin's auxiliary output buses, interleaved stereo and
+// laid out one block after another, or nullptr when the caller does not want
+// them. Parts are silent while bypassed: a part is the plugin's work, so there
+// is no dry signal that belongs on it.
+void vm_juce_process_ex(void* p,float* audio,const float* side,int frames,const uint32_t* midi,int midiCount,int softBypass,float* parts,int maxParts) {
     if (frames <= 0 || frames > capacity) return;
     auto& plugin = *static_cast<Plugin*>(p);
     const int dryFrames = plugin.dry.getNumSamples();
@@ -174,6 +192,7 @@ void vm_juce_process_ex(void* p,float* audio,const float* side,int frames,const 
             audio[i*2] = plugin.dry.getSample(0, at); audio[i*2+1] = plugin.dry.getSample(1, at);
         }
         plugin.dryPosition = (plugin.dryPosition + frames) % dryFrames;
+        if (parts && maxParts > 0) std::memset(parts, 0, (size_t)maxParts*(size_t)frames*2*sizeof(float));
         return;
     }
     plugin.dryPosition = (plugin.dryPosition + frames) % dryFrames;
@@ -201,6 +220,16 @@ void vm_juce_process_ex(void* p,float* audio,const float* side,int frames,const 
     plugin.instance->processBlock(block,plugin.midi);
     auto output=plugin.instance->getBusBuffer(block,false,0);
     for (int i=0;i<frames;++i) { audio[i*2]=output.getSample(0,i);audio[i*2+1]=output.getSample(jmin(1,output.getNumChannels()-1),i); }
+    if (parts && maxParts > 0) {
+        const int available = jmin(maxParts, vm_juce_part_count(p));
+        for (int part = 0; part < maxParts; ++part) {
+            float* destination = parts + (size_t)part*(size_t)frames*2;
+            if (part >= available) { std::memset(destination,0,(size_t)frames*2*sizeof(float)); continue; }
+            auto bus = plugin.instance->getBusBuffer(block,false,part+1);
+            const int right = jmin(1, bus.getNumChannels()-1);
+            for (int i=0;i<frames;++i) { destination[i*2]=bus.getSample(0,i); destination[i*2+1]=bus.getSample(right,i); }
+        }
+    }
 }
 int vm_juce_has_bypass(void* p) { return static_cast<Plugin*>(p)->bypass != nullptr; }
 // Render thread: JUCE's hosted VST3 parameters queue the change for the next process call.
@@ -225,6 +254,23 @@ const char* vm_juce_parameters(void* p) {
 }
 void vm_juce_set_touch_callback(void* p,void (*callback)(void*,int),void* context) {
     auto& plugin = *static_cast<Plugin*>(p); plugin.touch.context = context; plugin.touch.callback = callback;
+}
+// Enabled auxiliary output buses, which is what the para-out convention calls
+// the parts. Capped at what the shared block can carry.
+int vm_juce_part_count(void* p) {
+    auto& instance=*static_cast<Plugin*>(p)->instance;
+    int count=0;
+    for (int bus=1; bus<instance.getBusCount(false) && count<VMW_MAX_PARTS; ++bus)
+        if (instance.getChannelCountOfBus(false,bus)>0) ++count; else break;
+    return count;
+}
+void vm_juce_part_name(void* p,int index,char* out,int size) {
+    if (!out || size<=0) return;
+    out[0]=0;
+    auto& instance=*static_cast<Plugin*>(p)->instance;
+    if (index<0 || index+1>=instance.getBusCount(false)) return;
+    auto name=instance.getBus(false,index+1)->getName();
+    std::strncpy(out,name.toRawUTF8(),(size_t)size-1); out[size-1]=0;
 }
 int vm_juce_side_channels(void* p) {
     auto& instance=*static_cast<Plugin*>(p)->instance;

@@ -5,7 +5,13 @@
 #define VMW_MAX_LATENCY 262144
 #define VMW_MIDI_EVENTS 512
 #define VMW_PARAM_EVENTS 256
-#define VMW_MAGIC UINT64_C(0x564d57524b303032)
+// Para-out: a plugin that splits its input publishes the parts on auxiliary
+// output buses (the audiocore::paraout convention). Four covers the realistic
+// case -- a four-stem separator -- at 128 KB per packet.
+#define VMW_MAX_PARTS 4
+#define VMW_PART_NAME 32
+// Bumped when the shared layout changes: a stale worker binary must not attach.
+#define VMW_MAGIC UINT64_C(0x564d57524b303033)
 // Atomic accesses use Clang __atomic builtins in both C and C++ (same ABI).
 typedef struct {
     uint64_t sequence;
@@ -14,12 +20,17 @@ typedef struct {
     float input[VMW_FRAMES*2];
     float side[VMW_FRAMES*2];
     float output[VMW_FRAMES*2];
+    // Auxiliary output buses, interleaved stereo, one block each. Written by the
+    // worker every block: `partCount` of them carry audio, the rest are stale.
+    float parts[VMW_FRAMES*2*VMW_MAX_PARTS];
 } VMWorkerPacket;
 typedef struct { uint32_t index; float value; } VMWorkerParameter;
 typedef struct {
     uint64_t magic;
     uint32_t quantum, ready; // 0 loading, 1 ready, 2 failed
     uint32_t latency, sideChannels;
+    uint32_t partCount;                        // worker -> host: enabled aux output buses
+    char partNames[VMW_MAX_PARTS][VMW_PART_NAME];
     uint64_t editorCommand, snapshotCommand, snapshotAck, editorAck;
     uint32_t bypass;             // host -> worker: 1 = latency-preserving (soft) bypass
     uint32_t hasBypassParameter; // worker -> host: plugin exposes a VST3 bypass parameter

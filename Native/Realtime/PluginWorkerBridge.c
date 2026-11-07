@@ -16,6 +16,9 @@ typedef struct {
     uint32_t quantum, offset, wet, fault, misses, missLimit;
     uint64_t sequence, dryPosition;
     float input[VMW_FRAMES*2], side[VMW_FRAMES*2], output[VMW_FRAMES*2];
+    // Para-out parts, read out in step with `output`. Heap, not inline: four
+    // stereo blocks would otherwise double the size of every proxy.
+    float* partOutput;
     float* dry;
     _Atomic uint64_t late;
 } VMWorkerProxy;
@@ -33,12 +36,13 @@ void* vmw_open(const char* path, const char* semaphore, int quantum, double rate
     if (p->wake==SEM_FAILED) { munmap(p->shared,sizeof(VMWorkerShared)); close(p->fd); free(p); return NULL; }
     p->quantum=quantum; p->missLimit=(uint32_t)fmax(8,ceil(rate*.25/quantum));
     p->dry=calloc((VMW_MAX_LATENCY+VMW_FRAMES+1)*2,sizeof(float));
-    if (!p->dry) { sem_close(p->wake); munmap(p->shared,sizeof(VMWorkerShared));close(p->fd);free(p);return NULL; }
+    p->partOutput=calloc((size_t)VMW_MAX_PARTS*VMW_FRAMES*2,sizeof(float));
+    if (!p->dry||!p->partOutput) { sem_close(p->wake); munmap(p->shared,sizeof(VMWorkerShared));close(p->fd);free(p->dry);free(p->partOutput);free(p);return NULL; }
     return p;
 }
 void vmw_close(void* handle) {
     VMWorkerProxy* p=handle; if(!p)return;
-    sem_close(p->wake); munlock(p->shared,sizeof(VMWorkerShared));munmap(p->shared,sizeof(VMWorkerShared));close(p->fd);free(p->dry);free(p);
+    sem_close(p->wake); munlock(p->shared,sizeof(VMWorkerShared));munmap(p->shared,sizeof(VMWorkerShared));close(p->fd);free(p->dry);free(p->partOutput);free(p);
 }
 int vmw_ready(void* handle) { VMWorkerProxy* p=handle;return p ? (int)__atomic_load_n(&p->shared->ready,__ATOMIC_ACQUIRE) : 2; }
 int vmw_fault(void* handle) { VMWorkerProxy* p=handle;return p ? (int)__atomic_load_n(&p->fault,__ATOMIC_ACQUIRE) : 1; }
@@ -74,8 +78,13 @@ void vmw_resync(void* handle) {
     vmw_restart(p,(uint64_t)p->quantum+intrinsic);
 }
 // Nonblocking RT transport. Late/crashed workers produce a latency-matched dry signal.
-void vmw_process(void* handle,float* audio,const float* side,int frames) {
-    VMWorkerProxy* p=handle;if(!p||frames<=0)return;
+// `parts`, when given, receives the plugin's para-out buses for this block:
+// `VMW_MAX_PARTS` stereo blocks of `frames`, one after another. They are silent
+// whenever the dry path is in use (late worker, fault, not ready), because a
+// part has no dry equivalent to fall back to.
+void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,int frames) {
+    VMWorkerProxy* p=handle;
+    if(!p||frames<=0) { if(parts&&frames>0) memset(parts,0,(size_t)VMW_MAX_PARTS*(size_t)frames*2*sizeof(float)); return; }
     const uint64_t dryCapacity=VMW_MAX_LATENCY+VMW_FRAMES+1;
     uint32_t intrinsic=__atomic_load_n(&p->shared->latency,__ATOMIC_ACQUIRE);
     if(intrinsic>VMW_MAX_LATENCY) { vmw_set_fault(p,4);intrinsic=VMW_MAX_LATENCY; }
@@ -88,6 +97,7 @@ void vmw_process(void* handle,float* audio,const float* side,int frames) {
                 VMWorkerPacket* packet=&p->shared->packets[expected%VMW_PACKETS];
                 if(!vmw_fault(p)&&__atomic_load_n(&packet->state,__ATOMIC_ACQUIRE)==3&&packet->sequence==expected) {
                     memcpy(p->output,packet->output,p->quantum*2*sizeof(float));
+                    if(parts) memcpy(p->partOutput,packet->parts,(size_t)VMW_MAX_PARTS*p->quantum*2*sizeof(float));
                     __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);p->wet=1;p->misses=0;
                 } else if(vmw_ready(p)==1&&!vmw_fault(p)) {
                     atomic_fetch_add(&p->late,1);
@@ -105,6 +115,15 @@ void vmw_process(void* handle,float* audio,const float* side,int frames) {
             p->dry[write+channel]=p->input[o+channel];
             float result=p->wet?p->output[o+channel]:p->dry[read+channel];
             audio[frame*2+channel]=isfinite(result)?result:0;
+            if(parts) {
+                for(int part=0;part<VMW_MAX_PARTS;++part) {
+                    // Stride is the quantum, not VMW_FRAMES: that is how the worker packs
+                    // the packet, and reading it as if the blocks were full-size
+                    // put every part after the first in the wrong place.
+                    float value=p->wet?p->partOutput[(size_t)part*p->quantum*2+o+channel]:0;
+                    parts[((size_t)part*(size_t)frames+(size_t)frame)*2+channel]=isfinite(value)?value:0;
+                }
+            }
         }
         ++p->dryPosition;
         if(++p->offset==p->quantum) {
@@ -120,6 +139,22 @@ void vmw_process(void* handle,float* audio,const float* side,int frames) {
             ++p->sequence;p->offset=0;
         }
     }
+}
+void vmw_process(void* handle,float* audio,const float* side,int frames) {
+    vmw_process_parts(handle,audio,side,NULL,frames);
+}
+int vmw_part_count(void* handle) {
+    VMWorkerProxy* p=handle;
+    if(!p) return 0;
+    uint32_t count=__atomic_load_n(&p->shared->partCount,__ATOMIC_ACQUIRE);
+    return count>VMW_MAX_PARTS?VMW_MAX_PARTS:(int)count;
+}
+void vmw_part_name(void* handle,int index,char* out,int size) {
+    if(!out||size<=0) return;
+    out[0]=0;
+    VMWorkerProxy* p=handle;
+    if(!p||index<0||index>=VMW_MAX_PARTS) return;
+    strncpy(out,p->shared->partNames[index],(size_t)size-1); out[size-1]=0;
 }
 
 void vmw_seed_latency(void* handle,int latency) { VMWorkerProxy* p=handle;if(p)__atomic_store_n(&p->shared->latency,(uint32_t)fmax(0,fmin(VMW_MAX_LATENCY,latency)),__ATOMIC_RELEASE); }

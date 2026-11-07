@@ -51,6 +51,8 @@ swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatal
 .build/audio-tests/bus-routing --b2
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE_TEST_SOURCES[@]}" Tests/SidechainRoutingTests.swift -o .build/audio-tests/sidechain-routing
 .build/audio-tests/sidechain-routing
+swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE_TEST_SOURCES[@]}" Tests/PartRoutingTests.swift -o .build/audio-tests/part-routing
+.build/audio-tests/part-routing
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE_TEST_SOURCES[@]}" Tests/RealtimeSafetyTests.swift -o .build/audio-tests/realtime-safety
 .build/audio-tests/realtime-safety
 swiftc Sources/Localization/*.swift Sources/AudioEngine/AudioTypes.swift Sources/State/MIDIMapping.swift Tests/MIDIMappingTests.swift -o .build/audio-tests/midi-mapping

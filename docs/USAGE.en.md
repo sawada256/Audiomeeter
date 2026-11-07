@@ -24,6 +24,20 @@ Right-click INSERT to open the rack, scan installed plugins and select an ARM64 
 
 Left-click the INSERT heading to bypass the chain; left-click an effect preview to bypass that effect; right-click it to open its editor. Use the rack to add, remove, reorder or edit effects. These edits and sidechain changes apply without stopping audio.
 
+### Para-out (sending each stem to its own bus)
+
+A plugin that splits its input into parts, such as a source separator, can publish each part on its own output bus (the AudioCore `audiocore::paraout` convention). Audiomeeter recognizes such a plugin and shows a **destination picker per part** in the rack. The default is "Not sent", so ordinary effects look and behave as before.
+
+Sends are **pre-fader**: a part muted in the plugin still reaches its destination. The plugin's main output (Mix) continues down the strip or bus the insert sits on.
+
+Example: put StemSep RT on the AUX strip, send only the vocals to B1 and the rest to B2.
+
+1. Insert StemSep RT in the rack and, under "Para-out (send to)", choose `Vocals` → **B1** and `Drums` / `Bass` / `Other` → **B2**.
+2. If the main output should not pass through, turn down StemSep RT's four faders (the sends are pre-fader, so B1 / B2 are unaffected).
+3. Assign B1 to a calling app, B2 to a streaming app, and so on.
+
+The destination bus receives a part in the **same block** as the insert that produced it, with no extra block of delay and aligned with the main output. Up to four parts are supported. A bus insert cannot send to its own bus.
+
 There are two bypass kinds. **Soft** (gray) uses the plugin's own VST3 bypass (or latency-matched dry audio) and keeps delay compensation unchanged. **Full** (black) removes the plugin from the path and its latency from compensation. Choose the click behavior under Audio Settings → Latency; Option-click uses the other kind. The rack also sets MIDI input to the plugin (off, all channels or one channel) and MIDI assignment of parameters. Crashed or overloaded plugins restart automatically by default (up to three times per minute). Closing an editor leaves processing active. Crashes/timeouts fall back to bypass; isolation is not a security sandbox or a guarantee against excessive CPU use.
 
 Sidechains can be unassigned (silence), an input or an output bus. Acyclic routes use the same block; cyclic routes use the preceding block. Block duration is `1000 × frames / sampleRate` ms (about 5.33 ms at 48 kHz/256 frames). Optional main/sidechain alignment delays the main signal to reduce their time difference. Plugin lookahead is additional latency.

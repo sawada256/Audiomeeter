@@ -51,6 +51,12 @@ uint32_t vmw_touched(void* handle,uint32_t* serial);
 int vmw_midi_push(void* handle,uint32_t message);
 int vmw_parameter_push(void* handle,uint32_t index,float value);
 void vmw_process(void* handle,float* audio,const float* side,int frames);
+// Para-out: `parts` receives VMW_MAX_PARTS stereo blocks of `frames`, back to
+// back, of which vmw_part_count() carry audio. Silent while the dry path is in
+// use, since a part has nothing dry to fall back to.
+void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,int frames);
+int vmw_part_count(void* handle);
+void vmw_part_name(void* handle,int index,char* out,int size);
 #ifdef __cplusplus
 }
 #endif

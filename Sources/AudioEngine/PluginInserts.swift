@@ -17,6 +17,16 @@ public struct InsertConfig: Codable, Identifiable, Equatable {
     public var bypassMode: InsertBypassMode? = nil
     /// MIDI input to the plugin: nil = off, 0 = all channels, 1...16 = one channel.
     public var midiInput: Int? = nil
+    /// Para-out: where each of the plugin's part buses is sent, by part index.
+    /// nil, or a nil element, means that part is not sent anywhere -- which is
+    /// the behaviour of every insert that predates this, and of every plugin
+    /// without part buses.
+    public var partRoutes: [BusID?]? = nil
+    func partRoute(_ index: Int) -> BusID? {
+        guard let partRoutes, index >= 0, index < partRoutes.count else { return nil }
+        return partRoutes[index]
+    }
+    var hasPartRoutes: Bool { partRoutes?.contains { $0 != nil } ?? false }
     var effectiveBypass: InsertBypassMode? { bypassed ? (bypassMode ?? .full) : nil }
     var isFullyBypassed: Bool { effectiveBypass == .full }
     var isSoftBypassed: Bool { effectiveBypass == .latency }
@@ -93,6 +103,11 @@ final class HostedInsert {
     private let alignmentCounter = vm_counter_create()!
     var alignmentDelaySamples: Int { Int(vm_counter_load(alignmentCounter)) }
     private let sideBuffer = UnsafeMutablePointer<Float>.allocate(capacity: 8192)
+    /// Para-out parts for the block just rendered: VMW_MAX_PARTS stereo blocks
+    /// back to back. Only filled when something is actually routed, so an
+    /// ordinary insert pays nothing for this.
+    private let partBuffer = UnsafeMutablePointer<Float>.allocate(capacity: Int(VMW_MAX_PARTS) * 8192)
+    private var partsWanted = false
     private var faultMessage: String?
     private var rate: Double = 48000
     private var block: UInt32 = 256
@@ -114,10 +129,11 @@ final class HostedInsert {
     init(config: InsertConfig, rate: Double, block: UInt32) throws {
         self.config = config
         sideBuffer.initialize(repeating: 0, count: 8192)
-        do { try launch(rate: rate, block: block) } catch { dispose(); sideBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter); throw error }
+        partBuffer.initialize(repeating: 0, count: Int(VMW_MAX_PARTS) * 8192)
+        do { try launch(rate: rate, block: block) } catch { dispose(); sideBuffer.deallocate(); partBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter); throw error }
         updateControls()
     }
-    deinit { dispose(); sideBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter) }
+    deinit { dispose(); sideBuffer.deallocate(); partBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter) }
     private func launch(rate: Double, block: UInt32) throws {
         self.rate = rate; self.block = block; faultMessage = nil; started = Date(); parametersLoaded = false
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -156,6 +172,21 @@ final class HostedInsert {
     var workerProcessID: Int32? { worker?.processIdentifier }
     var latency: Int { handle == nil ? Int(block) : max(Int(block), Int(vmw_latency(handle))) }
     var sidechainChannels: Int { handle == nil ? 0 : Int(vmw_side_channels(handle)) }
+    /// Para-out buses this plugin publishes; 0 for an ordinary effect.
+    var partCount: Int { handle == nil ? 0 : Int(vmw_part_count(handle)) }
+    /// The plugin's own name for a part bus, e.g. "Vocals".
+    func partName(_ index: Int) -> String {
+        guard let handle, index >= 0, index < partCount else { return "" }
+        var buffer = [CChar](repeating: 0, count: 64)
+        vmw_part_name(handle, Int32(index), &buffer, 64)
+        let name = String(cString: buffer)
+        return name.isEmpty ? L10n.text("パート") + " \(index + 1)" : name
+    }
+    /// Read-only view of one part of the block just processed.
+    func partPointer(_ index: Int, frames: Int) -> UnsafeMutablePointer<Float>? {
+        guard partsWanted, index >= 0, index < Int(VMW_MAX_PARTS) else { return nil }
+        return partBuffer.advanced(by: index * frames * 2)
+    }
     var lateBlocks: UInt64 { handle == nil ? 0 : vmw_late(handle) }
     var renderMicros: Double { handle == nil ? 0 : Double(vmw_render_micros(handle)) }
     var hasBypassParameter: Bool { handle != nil && vmw_has_bypass_parameter(handle) != 0 }
@@ -213,9 +244,10 @@ final class HostedInsert {
     /// In-place relaunch. Only with the slot outside the render path (stopped IO or tests);
     /// the running mixer replaces the whole slot instead (AudiomeeterEngine.replaceInsert).
     func retry() { refresh(); dispose(); do { try launch(rate: rate, block: block) } catch { faultMessage = error.localizedDescription }; reset() }
-    func reset() { if let handle { vmw_reset(handle) }; sideDelay.reset(); mainDelay.reset(); vm_counter_store(alignmentCounter, 0); idle = false }
-    func process(_ buffer: UnsafeMutablePointer<Float>, sidechain: UnsafeMutablePointer<Float>?, upstreamLatency: Int, frames: Int, mainDelaySamples: Int = 0, sideDelaySamples: Int? = nil) {
-        guard let handle else { return }
+    func reset() { if let handle { vmw_reset(handle) }; sideDelay.reset(); mainDelay.reset(); vm_counter_store(alignmentCounter, 0); idle = false; partsWanted = false }
+    func process(_ buffer: UnsafeMutablePointer<Float>, sidechain: UnsafeMutablePointer<Float>?, upstreamLatency: Int, frames: Int, mainDelaySamples: Int = 0, sideDelaySamples: Int? = nil, wantParts: Bool = false) {
+        guard let handle else { partsWanted = false; return }
+        partsWanted = wantParts && frames * 2 * Int(VMW_MAX_PARTS) <= Int(VMW_MAX_PARTS) * 8192
         if idle {
             // Resuming after bypass: drop the stale wet block and pre-pause dry history.
             idle = false; vmw_resync(handle); sideDelay.reset(); mainDelay.reset()
@@ -226,7 +258,8 @@ final class HostedInsert {
         sideDelay.process(sideBuffer, frames: frames, delay: sideDelaySamples ?? upstreamLatency)
         mainDelay.process(buffer, frames: frames, delay: mainDelaySamples)
         vm_counter_store(alignmentCounter, UInt64(max(0, mainDelaySamples)))
-        vmw_process(handle, buffer, sideBuffer, Int32(frames))
+        if partsWanted { vmw_process_parts(handle, buffer, sideBuffer, partBuffer, Int32(frames)) }
+        else { vmw_process(handle, buffer, sideBuffer, Int32(frames)) }
     }
     func showEditor() { editorRecoveries = 0; requestEditor() }
     func requestSnapshot() { if let handle { snapshotToken = vmw_snapshot(handle) } }
