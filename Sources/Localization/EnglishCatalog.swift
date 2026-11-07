@@ -19,6 +19,8 @@ enum EnglishCatalog {
     "停止": "Stop",
     "再スキャン": "Rescan",
     "読込エラー ({0})": "Load errors ({0})",
+    "未接続: {0}": "Disconnected: {0}",
+    "ヘッドフォン": "Headphones",
     "システム／ユーザーのVST3フォルダを検索します。楽器は一覧から除外します。ステレオ処理への対応は挿入時に確認します。": "Scans system and user VST3 folders. Instruments are excluded. Stereo compatibility is checked when inserting an effect.",
     "ファイルから選択…": "Choose File…",
     "{0} エフェクト": "{0} effects",

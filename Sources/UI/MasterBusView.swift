@@ -142,9 +142,11 @@ public struct MasterSectionView: View {
                             .frame(width: 74, height: 26)
                             .background(VMTheme.masterHeaderBg)
                             .overlay(RoundedRectangle(cornerRadius: 3).stroke(VMTheme.panelBorder, lineWidth: 1))
-                        Text(device?.name ?? "None").font(.system(size: 8)).lineLimit(2)
+                        let label = device?.name ?? appState.disconnectedDeviceLabel(uid: appState.buses[bus]?.deviceUID, name: appState.buses[bus]?.deviceName) ?? "None"
+                        Text(label).font(.system(size: 8)).lineLimit(2)
                             .frame(height: 22, alignment: .top).frame(maxWidth: .infinity)
-                            .help(device?.name ?? "None")
+                            .opacity(device == nil && appState.buses[bus]?.deviceUID != nil ? 0.6 : 1)
+                            .help(label)
                         DeviceVolumeBar(appState: appState, bus: bus).frame(height: 16)
                     }.frame(width: 82).foregroundStyle(bus.isPhysical ? VMTheme.ledAActive : VMTheme.ledBActive)
                 }

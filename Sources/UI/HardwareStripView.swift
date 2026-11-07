@@ -125,7 +125,7 @@ public struct HardwareStripView: View {
                 }
             } label: {
                 HStack {
-                    Text(currentDevice?.name ?? L10n.text("Select Device..."))
+                    Text(currentDevice?.name ?? appState.disconnectedDeviceLabel(uid: appState.strips[stripID]?.deviceUID, name: appState.strips[stripID]?.deviceName) ?? L10n.text("Select Device..."))
                         .font(VMTheme.fontSmall)
                         .foregroundColor(currentDevice != nil ? VMTheme.textAccent : VMTheme.textSecondary)
                         .lineLimit(1)

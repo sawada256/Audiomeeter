@@ -563,6 +563,13 @@ public final class AudiomeeterEngine {
     }
 
     public func reconcileDevices(_ devices: [AudioDeviceInfo]) {
+        // A device event (headphones in/out) usually changes several endpoints at once.
+        // Stop the engine once for all of them instead of restarting it per endpoint:
+        // each restart stops and starts every IOProc synchronously on the caller.
+        let resume = isRunning
+        var stopped = false
+        func beginChange() { if !stopped { stop(); stopped = true } }
+        defer { if stopped && resume { start() } }
         for strip in allStrips {
             let device = devices.first { $0.uid == stripSettings[strip]?.deviceUID }
             if internalBus(device?.uid) != nil && inputIOs[strip] == nil && !directInputs[strip.rawValue] { continue }
@@ -575,6 +582,7 @@ public final class AudiomeeterEngine {
                 changed = inputIOs[strip]?.deviceID != actualID || (device != nil && inputIOs[strip]?.deviceSampleRate != device?.sampleRate || (device != nil && inputIOs[strip]?.deviceBufferSize != AudioDeviceManager.shared.getDeviceBufferSize(id: device!.id)))
             }
             if changed {
+                beginChange()
                 let saved = stripSettings[strip]?.deviceUID
                 assignInputDevice(strip: strip, device: device)
                 updateStripSettings(strip: strip) { $0.deviceUID = saved }
@@ -588,6 +596,7 @@ public final class AudiomeeterEngine {
             let changedRate = device != nil && !direct && (bus == .A1 ? engineSampleRate : outputIOs[bus]?.deviceSampleRate) != device?.sampleRate
             let changedDirect = bus != .A1 && device != nil && (device?.id == masterDeviceID) != direct
             if changedFrames || currentID != device?.id || changedRate || changedDirect {
+                beginChange()
                 let saved = busSettings[bus]?.deviceUID
                 assignOutputDevice(bus: bus, device: device)
                 updateBusSettings(bus: bus) { $0.deviceUID = saved }

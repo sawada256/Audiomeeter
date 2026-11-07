@@ -279,6 +279,7 @@ public final class AppState: ObservableObject {
     public func refreshDevices() {
         self.inputDevices = deviceManager.getInputDevices()
         self.outputDevices = deviceManager.getOutputDevices()
+        rememberConnectedDeviceNames()
         if !isStartingAudio && !isUIPreview {
             if recorderPlayer.isRecording,
                let uid = buses[.A1]?.deviceUID,
@@ -363,9 +364,32 @@ public final class AppState: ObservableObject {
 
     // MARK: - Device Assignment
 
+    /// Keeps the name of each assigned device while it is present, so it can still be
+    /// shown after the device is unplugged (settings from older versions have no name).
+    private func rememberConnectedDeviceNames() {
+        var changed = false
+        for strip in StripID.allCases {
+            guard let uid = strips[strip]?.deviceUID, let name = inputDevices.first(where: { $0.uid == uid })?.name, strips[strip]?.deviceName != name else { continue }
+            strips[strip]?.deviceName = name; changed = true
+        }
+        for bus in BusID.allCases {
+            guard let uid = buses[bus]?.deviceUID, let name = outputDevices.first(where: { $0.uid == uid })?.name, buses[bus]?.deviceName != name else { continue }
+            buses[bus]?.deviceName = name; changed = true
+        }
+        if changed && !isUIPreview { saveSettings() }
+    }
+
+    /// Label for an assigned device that is not connected now (e.g. unplugged headphones).
+    func disconnectedDeviceLabel(uid: String?, name: String?) -> String? {
+        guard let uid else { return nil }
+        let fallback = uid == "BuiltInHeadphoneOutputDevice" ? L10n.text("ヘッドフォン") : uid
+        return L10n.text("未接続: {0}", [name ?? fallback])
+    }
+
     public func setStripDevice(strip: StripID, device: AudioDeviceInfo?) {
         guard !isStartingAudio else { return }
         strips[strip]?.deviceUID = device?.uid
+        strips[strip]?.deviceName = device?.name
         if let source = InternalBusRouting.source(device?.uid) {
             strips[strip]?.routing[source] = false
             if InternalBusRouting.hasCycle(strips) {
@@ -385,6 +409,7 @@ public final class AppState: ObservableObject {
             return
         }
         buses[bus]?.deviceUID = device?.uid
+        buses[bus]?.deviceName = device?.name
         if bus == .A1 {
             masterA1DeviceName = device?.name ?? "Select A1 Master Device"
             engineSampleRate = device?.sampleRate ?? 48000.0

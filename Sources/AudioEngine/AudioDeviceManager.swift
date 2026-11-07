@@ -10,6 +10,11 @@ public final class AudioDeviceManager {
 
     private var deviceListeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var hardwareListenerBlock: AudioObjectPropertyListenerBlock?
+    private var pendingRefresh: DispatchWorkItem?
+    /// HAL listeners fire in bursts (a headphone plug changes the device list, the default
+    /// device and several rates/buffers). Coalesce them into one enumeration and one
+    /// engine reconcile instead of re-enumerating and restarting per notification.
+    private static let refreshCoalescingDelay: TimeInterval = 0.15
 
     public init() {
         refreshDevices()
@@ -20,7 +25,16 @@ public final class AudioDeviceManager {
         removePropertyListener()
     }
 
+    /// Called on the main queue by HAL listeners.
+    private func scheduleRefresh() {
+        pendingRefresh?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.pendingRefresh = nil; self?.refreshDevices() }
+        pendingRefresh = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.refreshCoalescingDelay, execute: work)
+    }
+
     public func refreshDevices() {
+        pendingRefresh?.cancel(); pendingRefresh = nil
         var propertyAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -309,7 +323,7 @@ public final class AudioDeviceManager {
         for device in devices {
             for selector in [kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyBufferFrameSize] {
                 var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refreshDevices() }
+                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.scheduleRefresh() }
                 if AudioObjectAddPropertyListenerBlock(device.id, &address, .main, block) == noErr {
                     deviceListeners.append((device.id, address, block))
                 }
@@ -325,7 +339,7 @@ public final class AudioDeviceManager {
         )
 
         hardwareListenerBlock = { [weak self] _, _ in
-            self?.refreshDevices()
+            self?.scheduleRefresh()
         }
 
         if let block = hardwareListenerBlock {

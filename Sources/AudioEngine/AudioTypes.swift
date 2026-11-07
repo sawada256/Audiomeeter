@@ -305,6 +305,8 @@ public enum InputPadMode: String, Codable, CaseIterable {
 
 public struct StripSettings: Codable, Equatable {
     public var deviceUID: String?
+    /// Last known name of `deviceUID`, shown while that device is unplugged.
+    public var deviceName: String? = nil
     public var channelOffset: Int? = nil
     public var leftChannel: Int? = nil
     public var rightChannel: Int? = nil
@@ -401,6 +403,8 @@ public enum BusProcessingStage: String, Codable, CaseIterable, Identifiable {
 
 public struct BusSettings: Codable, Equatable {
     public var deviceUID: String?
+    /// Last known name of `deviceUID`, shown while that device is unplugged.
+    public var deviceName: String? = nil
     public var channelOffset: Int? = nil
     public var leftChannel: Int? = nil
     public var rightChannel: Int? = nil
