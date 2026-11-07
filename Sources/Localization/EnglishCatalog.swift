@@ -20,6 +20,8 @@ enum EnglishCatalog {
     "再スキャン": "Rescan",
     "読込エラー ({0})": "Load errors ({0})",
     "未接続: {0}": "Disconnected: {0}",
+    "INSERT見出しでチェーン全体をOFFにしたとき": "When the INSERT heading switches the whole chain off",
+    "どちらもプラグインは読み込んだまま待機し、ONに戻すとすぐ再開します。完全はプラグインの処理が止まり、そのチェーンの遅延が補正から外れます。簡易は各プラグインが自身のバイパスで動き続け、遅延は変わりません。個々のバイパス設定は保持されます。": "Either way the plugins stay loaded and resume instantly when switched back on. Full stops plugin processing and removes the chain's latency from compensation. Soft keeps each plugin running in its own bypass, so latency does not change. Individual bypass settings are kept.",
     "パラアウト（送り先）": "Para-out (send to)",
     "送らない": "Not sent",
     "送りはフェーダー前です。プラグイン側でミュートしても送り先には届きます。入力ストリップへ送ると、そのストリップの入力に加わり、EQ・インサート・ルーティングを通ります。": "Sends are pre-fader. A part muted in the plugin still reaches its destination. A part sent to an input strip joins that strip's input and goes through its EQ, inserts and routing.",

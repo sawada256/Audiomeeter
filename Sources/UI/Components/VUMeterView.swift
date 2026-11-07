@@ -40,43 +40,37 @@ public struct VUMeterView: View {
                 .stroke(VMTheme.panelBorder.opacity(0.8), lineWidth: 1)
         )
         .frame(width: 14, height: height)
+        .drawingGroup()
     }
 
-    @ViewBuilder
+    private static let gradientStops: [Gradient.Stop] = [
+        .init(color: VMTheme.vuGreen, location: 0.0),
+        .init(color: VMTheme.vuGreen, location: 0.65),
+        .init(color: VMTheme.vuYellow, location: 0.85),
+        .init(color: VMTheme.vuRed, location: 0.95),
+        .init(color: VMTheme.vuRed, location: 1.0)
+    ]
+
+    /// Drawn with Canvas: a level change redraws the bar without a layout pass,
+    /// which a GeometryReader with a changing frame height forced on every meter
+    /// frame. The shapes are the ones the layout version produced: dark track,
+    /// gradient bar spanning its own height, 2 pt peak-hold line.
     private func meterBar(rmsDB: Float, peakDB: Float) -> some View {
         let rmsNorm = dbToNormalized(rmsDB)
         let peakNorm = dbToNormalized(peakDB)
-
-        GeometryReader { geo in
-            ZStack(alignment: .bottom) {
-                // Background dark track
-                Rectangle()
-                    .fill(Color.black.opacity(0.6))
-
-                // Active level gradient
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: VMTheme.vuGreen, location: 0.0),
-                                .init(color: VMTheme.vuGreen, location: 0.65),
-                                .init(color: VMTheme.vuYellow, location: 0.85),
-                                .init(color: VMTheme.vuRed, location: 0.95),
-                                .init(color: VMTheme.vuRed, location: 1.0)
-                            ],
-                            startPoint: .bottom,
-                            endPoint: .top
-                        )
-                    )
-                    .frame(height: max(0, geo.size.height * rmsNorm))
-
-                // Peak Hold Line
-                if peakNorm > 0.02 {
-                    Rectangle()
-                        .fill(peakDB > -0.5 ? VMTheme.vuRed : VMTheme.vuPeakHold)
-                        .frame(height: 2)
-                        .offset(y: -max(0, geo.size.height * peakNorm - 2))
-                }
+        let peakColor = peakDB > -0.5 ? VMTheme.vuRed : VMTheme.vuPeakHold
+        return Canvas { context, size in
+            let height = size.height
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.black.opacity(0.6)))
+            let barHeight = max(0, height * rmsNorm)
+            if barHeight > 0 {
+                let bar = CGRect(x: 0, y: height - barHeight, width: size.width, height: barHeight)
+                context.fill(Path(bar), with: .linearGradient(Gradient(stops: Self.gradientStops),
+                                                              startPoint: CGPoint(x: 0, y: bar.maxY), endPoint: CGPoint(x: 0, y: bar.minY)))
+            }
+            if peakNorm > 0.02 {
+                let lift = max(0, height * peakNorm - 2)
+                context.fill(Path(CGRect(x: 0, y: height - 2 - lift, width: size.width, height: 2)), with: .color(peakColor))
             }
         }
     }

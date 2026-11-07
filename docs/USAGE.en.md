@@ -22,7 +22,7 @@ B1/B2 can also be selected as internal input sources. Sending a return back to i
 
 Right-click INSERT to open the rack, scan installed plugins and select an ARM64 VST3 by name. Standard VST3 locations are scanned; the plugin's own activation remains necessary. Hardware inputs, VAIO/AUX and output buses support PRE/POST effects.
 
-Left-click the INSERT heading to bypass the chain; left-click an effect preview to bypass that effect; right-click it to open its editor. Use the rack to add, remove, reorder or edit effects. These edits and sidechain changes apply without stopping audio.
+Left-click the INSERT heading to bypass the chain (choose full or soft for this in Audio Settings → Latency compensation; the default is full, and either way the plugins stay loaded); left-click an effect preview to bypass that effect; right-click it to open its editor. Use the rack to add, remove, reorder or edit effects. These edits and sidechain changes apply without stopping audio.
 
 ### Para-out (sending each stem to its own bus)
 

@@ -2,7 +2,7 @@ import Combine
 
 /// Meter frames invalidate meter views, rather than every mixer control.
 final class MixerMeterStore: ObservableObject {
-    struct Frame {
+    struct Frame: Equatable {
         var strips: [StripID: MeterLevel] = [:]
         var buses: [BusID: MeterLevel] = [:]
     }

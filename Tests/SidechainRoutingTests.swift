@@ -156,6 +156,16 @@ import Foundation
         mixer.disabledInsertTargets.remove(.bus(.A1))
         assertImpulses(impulses(mixer)[.A1]!, [(549, 0.05)], message: "Re-enabled chain must retain its plugin")
         precondition(effect.config == original && mixer.insertLatency(.bus(.A1)) == 549)
+        // Soft chain OFF keeps the inserts in the path with their own soft bypass:
+        // latency (and so compensation) is unchanged and the saved config untouched,
+        // including for an insert published while the chain is off.
+        mixer.softDisabledInsertTargets = [.bus(.A1)]
+        precondition(effect.chainSoftBypass && !effect.fullyBypassed && mixer.insertLatency(.bus(.A1)) == 549 && effect.config == original)
+        mixer.inserts = mixer.inserts
+        precondition(mixer.inserts[.bus(.A1)]!.allSatisfy(\.chainSoftBypass))
+        mixer.softDisabledInsertTargets = []
+        precondition(!effect.chainSoftBypass && effect.config == original)
+        assertImpulses(impulses(mixer)[.A1]!, [(549, 0.05)], message: "Chain back on after soft OFF runs the plugin")
         print("Whole-chain bypass/re-enable preserves plugin state and individual bypass settings")
     }
 }

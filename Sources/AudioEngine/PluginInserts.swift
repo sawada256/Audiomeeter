@@ -100,8 +100,12 @@ final class HostedInsert {
         applyBypass()
     }
     func setBypassed(_ value: Bool) { setBypass(value ? (config.bypassMode ?? .full) : nil) }
+    /// Soft bypass imposed by the whole chain being switched off in soft mode. It is
+    /// not part of the saved config, so the insert's own bypass setting survives.
+    var chainSoftBypass = false { didSet { if chainSoftBypass != oldValue { applyBypass() } } }
     private func applyBypass() {
-        let state: UInt64 = config.effectiveBypass == .full ? 2 : config.effectiveBypass == .latency ? 1 : 0
+        let own = config.effectiveBypass
+        let state: UInt64 = own == .full ? 2 : (own == .latency || chainSoftBypass) ? 1 : 0
         vm_counter_store(bypassCounter, state)
         if let handle { vmw_set_soft_bypass(handle, state == 1 ? 1 : 0) }
     }

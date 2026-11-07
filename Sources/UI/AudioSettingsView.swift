@@ -95,6 +95,12 @@ struct AudioSettingsView: View {
                     }
                     Text(L10n.text("⌥クリックでもう一方のバイパスになります。簡易はプラグイン自身のバイパスを使い（無い場合は遅延を合わせた原音）、PDCは変わりません。完全はプラグインを経路から外し、遅延補正も減ります。"))
                         .font(.caption).foregroundStyle(.secondary)
+                    Picker(L10n.text("INSERT見出しでチェーン全体をOFFにしたとき"), selection: Binding(get: { appState.chainBypassMode }, set: appState.setChainBypassMode)) {
+                        Text(L10n.text("簡易（遅延を維持）")).tag(InsertBypassMode.latency)
+                        Text(L10n.text("完全（経路から外す）")).tag(InsertBypassMode.full)
+                    }
+                    Text(L10n.text("どちらもプラグインは読み込んだまま待機し、ONに戻すとすぐ再開します。完全はプラグインの処理が止まり、そのチェーンの遅延が補正から外れます。簡易は各プラグインが自身のバイパスで動き続け、遅延は変わりません。個々のバイパス設定は保持されます。"))
+                        .font(.caption).foregroundStyle(.secondary)
                     Toggle(L10n.text("停止・遅延したプラグインを自動で再起動（1分に3回まで）"), isOn: Binding(get: { appState.automaticPluginRestart }, set: appState.setAutomaticPluginRestart))
                     ForEach(appState.visibleBuses) { bus in
                         HStack {

@@ -57,6 +57,10 @@ public final class AudiomeeterEngine {
     // Devices identical to the A1 master are served inside the master IOProc:
     // no second IOProc, ring, priming delay or drift resampling. Changed with IO stopped.
     private var directInputs = [Bool](repeating: false, count: MixerTopology.strips)
+    /// Strips with any input source assigned. Written only while IO is stopped.
+    private var stripSourceAssigned = [Bool](repeating: false, count: MixerTopology.strips)
+    /// Strips skipped as idle last cycle; their DSP is reset when they resume.
+    private var stripWasIdle = [Bool](repeating: false, count: MixerTopology.strips)
     private var directOutputs = [Bool](repeating: false, count: MixerTopology.buses)
 
     // Output Buses State & Workers
@@ -106,6 +110,7 @@ public final class AudiomeeterEngine {
         set { publishInserts(newValue) }
     }
     private func publishInserts(_ value: [InsertTarget: [HostedInsert]]) {
+        for (target, slots) in value { for slot in slots { slot.chainSoftBypass = softDisabledInsertTargets.contains(target) } }
         let next = InsertChainSnapshot(value)
         retiredChains.append((currentChains, vm_counter_load(heartbeat)))
         currentChains = next
@@ -136,6 +141,11 @@ public final class AudiomeeterEngine {
         set { vm_counter_store(disabledInsertMask, newValue.reduce(0) { $0 | Self.maskBit($1) }) }
     }
     private static func maskBit(_ target: InsertTarget) -> UInt64 { 1 << UInt64(SidechainRenderGraph.node(target)) }
+    /// Chains switched off in soft mode: every insert stays in the path with its own
+    /// latency-preserving bypass, so delay compensation does not change.
+    var softDisabledInsertTargets: Set<InsertTarget> = [] {
+        didSet { for (target, slots) in inserts { for slot in slots { slot.chainSoftBypass = softDisabledInsertTargets.contains(target) } } }
+    }
     private let heartbeat = vm_counter_create()!
     public var renderHeartbeat: UInt64 { vm_counter_load(heartbeat) }
     private var renderSequence: UInt64 = 0
@@ -418,6 +428,7 @@ public final class AudiomeeterEngine {
     #if VM_AUDIO_TESTS
     // Compile-time-only offline harness: exercises the actual mixer without device IO.
     func feedOffline(_ strip: StripID, _ samples: [Float]) {
+        stripSourceAssigned[strip.rawValue] = true
         samples.withUnsafeBufferPointer { _ = inputRingBuffers[strip]?.write(from: $0.baseAddress!, frameCount: samples.count / 2) }
     }
     func renderOffline() -> [BusID: [Float]] {
@@ -512,6 +523,7 @@ public final class AudiomeeterEngine {
         drainRetiredSettingsLocked()
         os_unfair_lock_unlock(stateLock)
         stripDevices[strip] = device
+        stripSourceAssigned[strip.rawValue] = device != nil
         configureInputIO(strip)
     }
 
@@ -836,6 +848,17 @@ public final class AudiomeeterEngine {
                 guard let mixBuf = stripMixBuffers[strip],
                       let dsp = stripDSPs[strip] else { continue }
 
+                // A strip with no input, no inserts and no incoming sends can only
+                // produce silence. Skip its PAD/EQ/dynamics on zeros (hidden strips,
+                // unplugged devices); it renders as silence with a silent meter.
+                if !stripSourceAssigned[node] && internalBus(localStripSettings[strip]?.deviceUID) == nil && chains.chains[node].isEmpty && !(cycleHasPartSends && partReceivers & (1 << node) != 0) {
+                    stripWasIdle[node] = true
+                    memset(mixBuf, 0, clampedFrames * 8)
+                    stripHistories[strip]?.invalidate()
+                    realtimeStripMeters[strip] = MeterLevel()
+                    continue
+                }
+                if stripWasIdle[node] { stripWasIdle[node] = false; dsp.reset() }
                 let setting = localStripSettings[strip] ?? StripSettings()
                 let effectivelyMuted = setting.isMuted || (anySolo && !setting.isSolo)
 

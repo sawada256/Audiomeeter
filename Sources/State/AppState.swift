@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 import CoreAudio
 import Combine
 import VMNative
@@ -76,10 +77,20 @@ public final class AppState: ObservableObject {
     }
     func insertChainIsEnabled(_ target: InsertTarget) -> Bool { insertChainEnabled[target.id] ?? true }
     func toggleInsertChain(_ target: InsertTarget) {
-        let enabled = !insertChainIsEnabled(target)
-        // Atomic chain mask: switching the chain keeps every device running.
-        if enabled { engine.disabledInsertTargets.remove(target) } else { engine.disabledInsertTargets.insert(target) }
-        insertChainEnabled[target.id] = enabled; updateInsertLatency(); saveSettings()
+        insertChainEnabled[target.id] = !insertChainIsEnabled(target)
+        applyInsertChainBypass(); updateInsertLatency(); saveSettings()
+    }
+    /// Pushes the switched-off chains to the engine in the chosen kind. Full: the
+    /// chain leaves the path (atomic node mask, devices keep running) and its latency
+    /// leaves compensation. Soft: each insert uses its latency-preserving bypass.
+    /// Plugins stay loaded either way, so switching back on is instant.
+    func applyInsertChainBypass() {
+        let off = Set(insertChainEnabled.filter { !$0.value }.compactMap { InsertTarget.from($0.key) })
+        engine.disabledInsertTargets = chainBypassMode == .full ? off : []
+        engine.softDisabledInsertTargets = chainBypassMode == .latency ? off : []
+    }
+    func setChainBypassMode(_ mode: InsertBypassMode) {
+        chainBypassMode = mode; applyInsertChainBypass(); updateInsertLatency(); saveSettings()
     }
     func applyHotkey(target id: Int, action: MixerHotkeyAction) {
         guard let target = InsertTarget.from(id), !isStartingAudio else { return }
@@ -129,6 +140,9 @@ public final class AppState: ObservableObject {
         outputBusAlignmentEnabled = enabled; saveSettings()
     }
     @Published var defaultBypassMode = InsertBypassMode.latency
+    /// What switching off a whole chain (the INSERT heading) does. Full matches the
+    /// behaviour before this setting existed.
+    @Published var chainBypassMode = InsertBypassMode.full
     @Published var automaticPluginRestart = true
     @Published var insertHasBypassParameter: [UUID: Bool] = [:]
     var pluginRestartCounts: [UUID: Int] = [:]
@@ -669,19 +683,35 @@ public final class AppState: ObservableObject {
     // MARK: - Meter & Transport Polling (Smooth 60 FPS)
 
     private func startMeterPolling() {
+        // The timer fires on the main run loop, so it can run its work in place
+        // instead of scheduling a Task every frame.
         let timer = Timer(timeInterval: 1.0 / meterRefreshRate, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self = self else { return }
                 self.engine.reclaimRetiredChains()
-                self.meterStore.frame = MixerMeterStore.Frame(
-                    strips: Dictionary(uniqueKeysWithValues: StripID.allCases.map { ($0, self.engine.getStripMeter(strip: $0)) }),
-                    buses: Dictionary(uniqueKeysWithValues: BusID.allCases.map { ($0, self.engine.getBusMeter(bus: $0)) }))
+                // Meter frames drive SwiftUI updates for every meter and the window's
+                // layout pass, which is most of this app's own CPU use. Skip them while
+                // no window can show them (hidden, minimized, covered, display asleep)
+                // and when nothing moved (silence), so idle meters cost nothing.
+                if self.meterWindowVisible() {
+                    let frame = MixerMeterStore.Frame(
+                        strips: Dictionary(uniqueKeysWithValues: StripID.allCases.map { ($0, self.engine.getStripMeter(strip: $0)) }),
+                        buses: Dictionary(uniqueKeysWithValues: BusID.allCases.map { ($0, self.engine.getBusMeter(bus: $0)) }))
+                    if frame != self.meterStore.frame { self.meterStore.frame = frame }
+                }
                 // Update tape recorder/player time
                 self.recorderPlayer.updatePlaybackTime()
             }
         }
+        timer.tolerance = 0.1 / meterRefreshRate
         RunLoop.main.add(timer, forMode: .common)
         self.meterTimer = timer
+    }
+
+    /// True while any of this app's windows (main mixer, mini mixer, recorder)
+    /// is at least partly on screen.
+    private func meterWindowVisible() -> Bool {
+        NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
     }
 
     public func saveStripEQPreset(strip: StripID, slot: Int) {
@@ -735,6 +765,7 @@ public final class AppState: ObservableObject {
         var midiMappings: [MIDIMapping]?
         var midiEnabled: Bool?
         var defaultBypassMode: InsertBypassMode?
+        var chainBypassMode: InsertBypassMode?
         var automaticPluginRestart: Bool?
         var hardwareInputCount: Int?
         var physicalBusCount: Int?
@@ -772,7 +803,7 @@ public final class AppState: ObservableObject {
         savedConfig.outputBusAlignment = outputBusAlignmentEnabled
         savedConfig.desktopControls = desktopControls; savedConfig.insertChainEnabled = insertChainEnabled
         savedConfig.midiMappings = midiMappings; savedConfig.midiEnabled = midiEnabled
-        savedConfig.defaultBypassMode = defaultBypassMode; savedConfig.automaticPluginRestart = automaticPluginRestart
+        savedConfig.defaultBypassMode = defaultBypassMode; savedConfig.chainBypassMode = chainBypassMode; savedConfig.automaticPluginRestart = automaticPluginRestart
         savedConfig.hardwareInputCount = hardwareInputCount; savedConfig.physicalBusCount = physicalBusCount
         savedConfig.macroButtons = macroButtons; savedConfig.scenes = scenes
         savedConfig.previousSystemOutputUID = previousSystemOutputUID
@@ -793,13 +824,14 @@ public final class AppState: ObservableObject {
         midiMappings = Array((config.midiMappings ?? []).prefix(256)).map { var mapping = $0; mapping.normalize(); return mapping }
         midiEnabled = config.midiEnabled ?? true
         defaultBypassMode = config.defaultBypassMode ?? .latency
+        chainBypassMode = config.chainBypassMode ?? .full
         automaticPluginRestart = config.automaticPluginRestart ?? true
         hardwareInputCount = min(5, max(3, config.hardwareInputCount ?? 3))
         physicalBusCount = min(5, max(3, config.physicalBusCount ?? 3))
         macroButtons = Array((config.macroButtons ?? []).prefix(64))
         previousSystemOutputUID = config.previousSystemOutputUID
         scenes = Array((config.scenes ?? []).prefix(128))
-        engine.disabledInsertTargets = Set(insertChainEnabled.filter { !$0.value }.compactMap { InsertTarget.from($0.key) })
+        applyInsertChainBypass()
         eqPresets = config.eqPresets ?? [:]
         stripEQPresets = config.stripEQPresets ?? [:]
         latencyCompensationEnabled = config.latencyCompensation ?? true

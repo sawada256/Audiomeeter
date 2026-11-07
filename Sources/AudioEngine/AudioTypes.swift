@@ -436,7 +436,7 @@ public struct BusSettings: Codable, Equatable {
     }
 }
 
-public struct MeterLevel {
+public struct MeterLevel: Equatable {
     public var limiterReductionDB: Float = 0
     public var leftPeakDB: Float
     public var rightPeakDB: Float
