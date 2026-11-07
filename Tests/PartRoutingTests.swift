@@ -11,7 +11,7 @@ import Foundation
     static let root = FileManager.default.currentDirectoryPath + "/.build/plugin-host/"
     static let stemPlugin = root + "VMTestStem_artefacts/Release/VST3/Audiomeeter Test Stem.vst3"
 
-    static func stemInsert(routes: [BusID?], frames: UInt32 = 512) throws -> HostedInsert {
+    static func stemInsert(routes: [PartDestination?], frames: UInt32 = 512) throws -> HostedInsert {
         var config = InsertConfig(path: stemPlugin, name: "Stem", position: .post)
         config.partRoutes = routes
         let insert = try HostedInsert(config: config, rate: 48000, block: frames)
@@ -55,7 +55,7 @@ import Foundation
     static func partsReachTheirBuses(frames: UInt32) throws {
         let engine = try engine(frames: frames)
         engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
-        engine.inserts[.strip(.virtualVAIO)] = [try stemInsert(routes: [.B1, .B2], frames: frames)]
+        engine.inserts[.strip(.virtualVAIO)] = [try stemInsert(routes: [.bus(.B1), .bus(.B2)], frames: frames)]
         let result = impulses(engine)
         let delay = Int(frames)   // one block of IPC; the test plugin itself has none
         assertImpulses(result[.A1]!, [(delay, 0.4)], message: "main output is unchanged by para-out")
@@ -78,7 +78,7 @@ import Foundation
     static func partsSumOnOneBus(frames: UInt32) throws {
         let engine = try engine(frames: frames)
         engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
-        engine.inserts[.strip(.virtualVAIO)] = [try stemInsert(routes: [.B1, .B1], frames: frames)]
+        engine.inserts[.strip(.virtualVAIO)] = [try stemInsert(routes: [.bus(.B1), .bus(.B1)], frames: frames)]
         let result = impulses(engine)
         assertImpulses(result[.B1]!, [(Int(frames), 0.3)], message: "both parts sum on B1")
     }
@@ -88,7 +88,7 @@ import Foundation
     static func routeCanBeTurnedOff(frames: UInt32) throws {
         let engine = try engine(frames: frames)
         engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
-        let insert = try stemInsert(routes: [.B1, nil], frames: frames)
+        let insert = try stemInsert(routes: [.bus(.B1), nil], frames: frames)
         engine.inserts[.strip(.virtualVAIO)] = [insert]
         _ = impulses(engine)
         insert.config.partRoutes = [nil, nil]
@@ -96,6 +96,35 @@ import Foundation
         let result = impulses(engine)
         assertImpulses(result[.B1]!, [], message: "B1 is silent once the route is removed")
         assertImpulses(result[.A1]!, [(Int(frames), 0.4)], message: "main output survives the change")
+    }
+
+    /// A part sent to an input strip joins that strip's input and follows its
+    /// routing, in the same block.
+    static func partReachesAStrip(frames: UInt32) throws {
+        let engine = try engine(frames: frames)
+        engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
+        engine.updateStripSettings(strip: .virtualAUX) { $0.routing = RoutingMatrix(b1: true) }
+        engine.inserts[.strip(.virtualVAIO)] = [try stemInsert(routes: [.strip(.virtualAUX), nil], frames: frames)]
+        let result = impulses(engine)
+        assertImpulses(result[.A1]!, [(Int(frames), 0.4)], message: "main output is unchanged by a strip send")
+        assertImpulses(result[.B1]!, [(Int(frames), 0.1)], message: "part 1 reaches B1 through the AUX strip in the same block")
+    }
+
+    /// Two inserts sending to each other's strips would be a loop the render
+    /// order cannot cut. One edge is refused; nothing crashes and the main paths
+    /// keep working.
+    static func loopingSendsAreRefused(frames: UInt32) throws {
+        let engine = try engine(frames: frames)
+        engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
+        engine.inserts[.strip(.virtualVAIO)] = [try stemInsert(routes: [.strip(.virtualAUX)], frames: frames)]
+        engine.inserts[.strip(.virtualAUX)] = [try stemInsert(routes: [.strip(.virtualVAIO)], frames: frames)]
+        let result = impulses(engine)
+        assertImpulses(result[.A1]!, [(Int(frames), 0.4)], message: "main output survives a refused looping send")
+        var edges = [UInt16](repeating: 0, count: MixerTopology.nodes)
+        edges[MixerTopology.node(.virtualVAIO)] = 1 << MixerTopology.node(.virtualAUX)
+        precondition(MixerTopology.isAcyclic(edges))
+        edges[MixerTopology.node(.virtualAUX)] = 1 << MixerTopology.node(.virtualVAIO)
+        precondition(!MixerTopology.isAcyclic(edges), "the UI check must see the loop")
     }
 
     static func main() throws {
@@ -107,8 +136,15 @@ import Foundation
             try unroutedPartsStaySilent(frames: frames)
             try partsSumOnOneBus(frames: frames)
             try routeCanBeTurnedOff(frames: frames)
+            try partReachesAStrip(frames: frames)
+            try loopingSendsAreRefused(frames: frames)
             print("PartRoutingTests: \(frames) frames OK")
         }
+        // Routes saved by the first para-out builds were bare bus numbers.
+        let legacy = try JSONDecoder().decode([PartDestination?].self, from: Data("[3, null]".utf8))
+        precondition(legacy == [.bus(.B1), nil], "\(legacy)")
+        let roundTrip = try JSONDecoder().decode([PartDestination?].self, from: JSONEncoder().encode([PartDestination.strip(.virtualAUX), .bus(.B2), nil]))
+        precondition(roundTrip == [.strip(.virtualAUX), .bus(.B2), nil])
         print("PartRoutingTests: all passed")
     }
 }

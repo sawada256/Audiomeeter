@@ -6,6 +6,36 @@ enum MixerTopology {
     static let strips = 7, buses = 7, nodes = 14
     static func node(_ strip: StripID) -> Int { strip.rawValue }
     static func node(_ bus: BusID) -> Int { strips + bus.rawValue }
+    static func node(_ destination: PartDestination) -> Int {
+        switch destination { case .bus(let bus): return node(bus); case .strip(let strip): return node(strip) }
+    }
+    /// Nodes reachable from `start` over `edges` (bitmask per node). Fixed-size and
+    /// allocation-free, so the render callback can use it.
+    static func reachable(from start: Int, _ edges: [UInt16]) -> UInt16 {
+        var reach = edges[start], previous: UInt16 = 0
+        while reach != previous {
+            previous = reach
+            for node in 0..<nodes where reach & (1 << node) != 0 { reach |= edges[node] }
+        }
+        return reach
+    }
+    /// Strip routes plus para-out sends, the edges that must stay acyclic: a send
+    /// is an ordinary mixer edge, and the render order has no way to cut one.
+    static func routingEdges(strips: [StripID: StripSettings], inserts: [InsertTarget: [InsertConfig]]) -> [UInt16] {
+        var edges = [UInt16](repeating: 0, count: nodes)
+        for strip in StripID.allCases {
+            for bus in BusID.allCases where strips[strip]?.routing[bus] == true { edges[node(strip)] |= 1 << node(bus) }
+        }
+        for (target, slots) in inserts {
+            for slot in slots where !slot.isFullyBypassed {
+                for destination in slot.partRoutes ?? [] { if let destination { edges[SidechainRenderGraph.node(target)] |= 1 << node(destination) } }
+            }
+        }
+        return edges
+    }
+    static func isAcyclic(_ edges: [UInt16]) -> Bool {
+        (0..<nodes).allSatisfy { reachable(from: $0, edges) & (1 << $0) == 0 }
+    }
 }
 
 /// Only sidechain edges inside a cycle use history; ordinary mixer edges stay current.

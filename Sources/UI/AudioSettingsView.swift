@@ -225,17 +225,24 @@ struct InsertRackView: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(L10n.text("パラアウト（送り先）")).font(.caption.bold()).foregroundStyle(.secondary)
                                         ForEach(Array(parts.enumerated()), id: \.offset) { index, name in
+                                            // Tags are graph nodes: input strips, then buses. An insert
+                                            // cannot send to the strip or bus it sits on.
                                             Picker(name, selection: Binding<Int>(
-                                                get: { slot.partRoute(index)?.rawValue ?? -1 },
-                                                set: { appState.setInsertPartRoute(target: target, id: slot.id, part: index,
-                                                                                   bus: $0 < 0 ? nil : BusID(rawValue: $0)) })) {
+                                                get: { slot.partRoute(index).map(MixerTopology.node) ?? -1 },
+                                                set: { node in
+                                                    let destination: PartDestination? = node < 0 ? nil : node < MixerTopology.strips
+                                                        ? StripID(rawValue: node).map { .strip($0) } : BusID(rawValue: node - MixerTopology.strips).map { .bus($0) }
+                                                    appState.setInsertPartRoute(target: target, id: slot.id, part: index, destination: destination)
+                                                })) {
                                                 Text(L10n.text("送らない")).tag(-1)
-                                                // A bus insert runs after its bus is summed, so a send to
-                                                // its own bus would arrive too late and be dropped.
-                                                ForEach(appState.visibleBuses.filter { target != .bus($0) }) { bus in Text(bus.name).tag(bus.rawValue) }
+                                                ForEach(appState.visibleBuses.filter { target != .bus($0) }) { bus in Text(bus.name).tag(MixerTopology.node(bus)) }
+                                                Divider()
+                                                ForEach(appState.visibleStrips.filter { target != .strip($0) }) { strip in
+                                                    Text(L10n.text("入力: {0}", [strip.name])).tag(MixerTopology.node(strip))
+                                                }
                                             }.frame(width: 260)
                                         }
-                                        Text(L10n.text("送りはフェーダー前です。プラグイン側でミュートしても送り先には届きます。"))
+                                        Text(L10n.text("送りはフェーダー前です。プラグイン側でミュートしても送り先には届きます。入力ストリップへ送ると、そのストリップの入力に加わり、EQ・インサート・ルーティングを通ります。"))
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                 }

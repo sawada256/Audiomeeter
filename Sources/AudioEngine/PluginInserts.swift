@@ -2,6 +2,27 @@ import Foundation
 import Darwin
 import VMNative
 
+/// Where a para-out part is sent: an output bus, or an input strip, where it is
+/// added to that strip's input and goes through its processing and routing.
+public enum PartDestination: Codable, Hashable {
+    case bus(BusID), strip(StripID)
+    private enum CodingKeys: String, CodingKey { case bus, strip }
+    public init(from decoder: Decoder) throws {
+        // The first para-out builds stored a bare bus number.
+        if let bus = try? decoder.singleValueContainer().decode(BusID.self) { self = .bus(bus); return }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let bus = try container.decodeIfPresent(BusID.self, forKey: .bus) { self = .bus(bus) }
+        else { self = .strip(try container.decode(StripID.self, forKey: .strip)) }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .bus(let bus): try container.encode(bus, forKey: .bus)
+        case .strip(let strip): try container.encode(strip, forKey: .strip)
+        }
+    }
+}
+
 public struct InsertConfig: Codable, Identifiable, Equatable {
     public var id = UUID()
     public var path: String
@@ -21,8 +42,8 @@ public struct InsertConfig: Codable, Identifiable, Equatable {
     /// nil, or a nil element, means that part is not sent anywhere -- which is
     /// the behaviour of every insert that predates this, and of every plugin
     /// without part buses.
-    public var partRoutes: [BusID?]? = nil
-    func partRoute(_ index: Int) -> BusID? {
+    public var partRoutes: [PartDestination?]? = nil
+    func partRoute(_ index: Int) -> PartDestination? {
         guard let partRoutes, index >= 0, index < partRoutes.count else { return nil }
         return partRoutes[index]
     }

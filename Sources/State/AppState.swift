@@ -975,12 +975,18 @@ extension AppState {
     /// Parts are pre-fader, so this is a send and not a diversion: the plugin's
     /// main output carries on down the strip it sits on. To hear only the parts
     /// at their destinations, turn the plugin's own mix faders down.
-    public func setInsertPartRoute(target: InsertTarget, id: UUID, part: Int, bus: BusID?) {
+    public func setInsertPartRoute(target: InsertTarget, id: UUID, part: Int, destination: PartDestination?) {
         guard part >= 0, let slot = hostedInsert(target, id) else { return }
         let count = max(slot.partCount, part + 1)
         var routes = slot.config.partRoutes ?? []
         while routes.count < count { routes.append(nil) }
-        routes[part] = bus
+        routes[part] = destination
+        // A send is an ordinary mixer edge; one that closes a loop cannot be rendered.
+        var proposed = insertConfigs
+        if let index = proposed[target]?.firstIndex(where: { $0.id == id }) { proposed[target]?[index].partRoutes = routes }
+        guard destination == nil || MixerTopology.isAcyclic(MixerTopology.routingEdges(strips: strips, inserts: proposed.filter { insertChainIsEnabled($0.key) })) else {
+            audioError = L10n.text("この送り先はループになるため選べません。"); return
+        }
         slot.config.partRoutes = routes
         if let index = insertConfigs[target]?.firstIndex(where: { $0.id == id }) { insertConfigs[target]?[index].partRoutes = routes }
         engine.inserts = engine.inserts // Republish: the snapshot captures part routing.

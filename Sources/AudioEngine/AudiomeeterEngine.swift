@@ -13,9 +13,9 @@ final class InsertChainSnapshot {
         let position: InsertPosition
         let sidechain: StripID?
         let sidechainBus: BusID?
-        /// Para-out: destination bus per part index, nil where the part is unused.
-        let partRoutes: [BusID?]
-        var sendsParts: Bool { partRoutes.contains { $0 != nil } }
+        /// Para-out: destination graph node per part index, -1 where the part is unused.
+        let partRoutes: [Int]
+        var sendsParts: Bool { partRoutes.contains { $0 >= 0 } }
     }
     let chains: [[Slot]] // Indexed by graph node.
     let byTarget: [InsertTarget: [HostedInsert]]
@@ -25,7 +25,7 @@ final class InsertChainSnapshot {
         for (target, slots) in byTarget {
             chains[SidechainRenderGraph.node(target)] = slots.map {
                 Slot(insert: $0, position: $0.config.position, sidechain: $0.config.sidechain,
-                     sidechainBus: $0.config.sidechainBus, partRoutes: $0.config.partRoutes ?? [])
+                     sidechainBus: $0.config.sidechainBus, partRoutes: ($0.config.partRoutes ?? []).map { $0.map(MixerTopology.node) ?? -1 })
             }
         }
         self.chains = chains
@@ -197,18 +197,20 @@ public final class AudiomeeterEngine {
             let sideDelay = !feedback && source != nil ? max(0, latency - sourceLatency) : 0
             let wantsParts = slot.sendsParts
             slot.insert.process(buffer, sidechain: source, upstreamLatency: 0, frames: frames, mainDelaySamples: mainDelay, sideDelaySamples: sideDelay, wantParts: wantsParts)
-            if wantsParts {
-                // Parts are pre-fader by the para-out convention, so they are a
-                // send: the main output carries on down this strip untouched,
-                // and each routed part is added to its destination bus.
-                for (index, destination) in slot.partRoutes.enumerated() {
-                    guard let destination, let target = partSendBuffers[destination],
-                          let part = slot.insert.partPointer(index, frames: frames) else { continue }
-                    vDSP_vadd(target, 1, part, 1, target, 1, vDSP_Length(frames * 2))
-                }
-            }
             latency += mainDelay
             latency += slot.insert.latency
+            if wantsParts {
+                // Parts are pre-fader by the para-out convention, so they are a
+                // send: the main output carries on down this node untouched, and
+                // each routed part is added to its destination's accumulator. A
+                // part is aligned with this insert's output, hence `latency`.
+                for (index, destination) in slot.partRoutes.enumerated() where destination >= 0 && partEdgesAllowed[node] & (1 << destination) != 0 {
+                    guard let part = slot.insert.partPointer(index, frames: frames) else { continue }
+                    let target = partSendBuffers[destination]
+                    vDSP_vadd(target, 1, part, 1, target, 1, vDSP_Length(frames * 2))
+                    partSendLatency[destination] = max(partSendLatency[destination], latency)
+                }
+            }
         }
         return latency
     }
@@ -220,15 +222,21 @@ public final class AudiomeeterEngine {
                 graphRouting[MixerTopology.node(strip)] |= 1 << MixerTopology.node(bus)
             }
         }
-        cycleHasPartSends = false
+        cycleHasPartSends = false; partReceivers = 0
+        for node in 0..<MixerTopology.nodes { partEdgesAllowed[node] = 0 }
         for node in 0..<MixerTopology.nodes where cycleDisabledMask & (1 << UInt64(node)) == 0 {
             for slot in chains.chains[node] where !slot.insert.fullyBypassed {
                 if let bus = slot.sidechainBus { graphSidechains[MixerTopology.node(bus)] |= 1 << node }
-                // A part send feeds a bus exactly as a strip route does, so it
-                // is the same kind of edge: the destination must render after
-                // the insert, or it would read the send a block late.
-                for destination in slot.partRoutes where destination != nil {
-                    graphRouting[node] |= 1 << MixerTopology.node(destination!)
+                // A part send feeds its destination exactly as a strip route does, so
+                // it is the same kind of edge: the destination must render after the
+                // insert, or it would read the send a block late. Unlike a sidechain
+                // it cannot use the previous block, so an edge that would close a
+                // cycle is refused (that send stays silent); the UI never offers one.
+                for destination in slot.partRoutes where destination >= 0 && partEdgesAllowed[node] & (1 << destination) == 0 {
+                    guard destination != node, MixerTopology.reachable(from: destination, graphRouting) & (1 << node) == 0 else { continue }
+                    graphRouting[node] |= 1 << destination
+                    partEdgesAllowed[node] |= 1 << destination
+                    partReceivers |= 1 << destination
                     cycleHasPartSends = true
                 }
             }
@@ -305,10 +313,16 @@ public final class AudiomeeterEngine {
     private let maxFrameCapacity: Int = 4096
     private var stripMixBuffers: [StripID: UnsafeMutablePointer<Float>] = [:]
     private var busMixBuffers: [BusID: UnsafeMutablePointer<Float>] = [:]
-    /// Accumulator for para-out part sends, one per destination bus.
-    private var partSendBuffers: [BusID: UnsafeMutablePointer<Float>] = [:]
+    /// Accumulator for para-out part sends, one per destination graph node.
+    private let partSendBuffers: [UnsafeMutablePointer<Float>]
+    /// Latest insert latency among the sends into each node this cycle.
+    private var partSendLatency = [Int](repeating: 0, count: MixerTopology.nodes)
+    /// Per source node, the destinations whose send edge is in the render graph.
+    private var partEdgesAllowed = [UInt16](repeating: 0, count: MixerTopology.nodes)
+    /// Nodes that receive at least one send this cycle.
+    private var partReceivers: UInt16 = 0
     /// Set for the cycle when any insert routes a part, so the clear and the
-    /// per-bus add cost nothing in the ordinary case.
+    /// per-node add cost nothing in the ordinary case.
     private var cycleHasPartSends = false
 
     // Thread synchronization for configuration updates
@@ -329,6 +343,15 @@ public final class AudiomeeterEngine {
     private func drainRetiredSettingsLocked() { retiredStripSettings = nil; retiredBusSettings = nil }
 
     public init() {
+        // Para-out sends land here while the sending node renders and are added
+        // when the destination renders -- a bus clears its own mix buffer and a
+        // strip reloads its input first, so writing straight into them would
+        // throw the sends away.
+        partSendBuffers = (0..<MixerTopology.nodes).map { _ in
+            let send = UnsafeMutablePointer<Float>.allocate(capacity: 4096 * 2)
+            send.initialize(repeating: 0, count: 4096 * 2)
+            return send
+        }
         stateLock.initialize(to: os_unfair_lock())
         mach_timebase_info(&timebase)
         vm_counter_store(optionFlags, Option.latencyCompensation.rawValue | Option.outputBusAlignment.rawValue | Option.sidechainAlignment.rawValue)
@@ -367,12 +390,6 @@ public final class AudiomeeterEngine {
             let ptr = UnsafeMutablePointer<Float>.allocate(capacity: maxFrameCapacity * 2)
             ptr.initialize(repeating: 0.0, count: maxFrameCapacity * 2)
             busMixBuffers[bus] = ptr
-            // Para-out sends land here during the strip pass and are added to the
-            // bus once it renders -- the bus clears its own mix buffer first, so
-            // writing straight into it would throw the sends away.
-            let send = UnsafeMutablePointer<Float>.allocate(capacity: maxFrameCapacity * 2)
-            send.initialize(repeating: 0, count: maxFrameCapacity * 2)
-            partSendBuffers[bus] = send
             let tap = UnsafeMutablePointer<Float>.allocate(capacity: maxFrameCapacity * 2)
             tap.initialize(repeating: 0, count: maxFrameCapacity * 2)
             busTaps[bus] = tap
@@ -389,7 +406,7 @@ public final class AudiomeeterEngine {
         stop()
         for (_, ptr) in stripMixBuffers { ptr.deallocate() }
         for (_, ptr) in busMixBuffers { ptr.deallocate() }
-        for (_, ptr) in partSendBuffers { ptr.deallocate() }
+        for ptr in partSendBuffers { ptr.deallocate() }
         for (_, ptr) in stripTaps { ptr.deallocate() }
         for ptr in busTaps.values { ptr.deallocate() }
         for ptr in feedbackBusTaps.values { ptr.deallocate() }
@@ -792,7 +809,11 @@ public final class AudiomeeterEngine {
         // After updateRenderGraph, which decides whether anything is routed this
         // cycle: clearing on the previous cycle's answer would let the first
         // cycle after a route is enabled add on top of a stale block.
-        if cycleHasPartSends { for send in partSendBuffers.values { send.update(repeating: 0, count: clampedFrames * 2) } }
+        if cycleHasPartSends {
+            for node in 0..<MixerTopology.nodes where partReceivers & (1 << node) != 0 {
+                partSendBuffers[node].update(repeating: 0, count: clampedFrames * 2); partSendLatency[node] = 0
+            }
+        }
         for i in 0..<MixerTopology.nodes { nodeLatencies[i] = 0; realtimeCompensation[i] = 0 }
         // Snapshot every raw input before processing, so sidechains never depend on strip order.
         for strip in allStrips {
@@ -818,7 +839,14 @@ public final class AudiomeeterEngine {
                 let setting = localStripSettings[strip] ?? StripSettings()
                 let effectivelyMuted = setting.isMuted || (anySolo && !setting.isSolo)
 
-                let preLatency = processInserts(chains, target: .strip(strip), position: .pre, buffer: mixBuf, upstream: 0, frames: clampedFrames, alignSidechains: sidechainAlignment)
+                // Para-out sends into this strip join its input before any processing,
+                // carrying the latency of the inserts that produced them.
+                var sendLatency = 0
+                if cycleHasPartSends && partReceivers & (1 << node) != 0 {
+                    vDSP_vadd(mixBuf, 1, partSendBuffers[node], 1, mixBuf, 1, vDSP_Length(clampedFrames * 2))
+                    sendLatency = partSendLatency[node]
+                }
+                let preLatency = processInserts(chains, target: .strip(strip), position: .pre, buffer: mixBuf, upstream: sendLatency, frames: clampedFrames, alignSidechains: sidechainAlignment)
                 dsp.process(
                     buffer: mixBuf,
                     frames: clampedFrames,
@@ -883,8 +911,8 @@ public final class AudiomeeterEngine {
                     realtimeCompensation[strip.rawValue] = max(realtimeCompensation[strip.rawValue], delay)
                 }
                 // Para-out sends from inserts that already ran this cycle.
-                if cycleHasPartSends, let send = partSendBuffers[bus] {
-                    vDSP_vadd(bBuf, 1, send, 1, bBuf, 1, vDSP_Length(clampedFrames * 2))
+                if cycleHasPartSends && partReceivers & (1 << node) != 0 {
+                    vDSP_vadd(bBuf, 1, partSendBuffers[node], 1, bBuf, 1, vDSP_Length(clampedFrames * 2))
                 }
                 // Tape playback is another zero-latency input to the bus summing point.
                 routeScratch.update(repeating: 0, count: clampedFrames * 2)

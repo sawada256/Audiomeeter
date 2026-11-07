@@ -38,6 +38,8 @@ Example: put StemSep RT on the AUX strip, send only the vocals to B1 and the res
 
 The destination bus receives a part in the **same block** as the insert that produced it, with no extra block of delay and aligned with the main output. Up to four parts are supported. A bus insert cannot send to its own bus.
 
+An input strip (for example AUX) can also be a destination. The part joins that strip's input and goes through its EQ, inserts and A1–B2 routing, so you can, for example, send only the vocals to AUX, process them with AUX's inserts and output them on B1. Combinations that would form a loop (such as two inserts sending to each other's strips) cannot be selected.
+
 There are two bypass kinds. **Soft** (gray) uses the plugin's own VST3 bypass (or latency-matched dry audio) and keeps delay compensation unchanged. **Full** (black) removes the plugin from the path and its latency from compensation. Choose the click behavior under Audio Settings → Latency; Option-click uses the other kind. The rack also sets MIDI input to the plugin (off, all channels or one channel) and MIDI assignment of parameters. Crashed or overloaded plugins restart automatically by default (up to three times per minute). Closing an editor leaves processing active. Crashes/timeouts fall back to bypass; isolation is not a security sandbox or a guarantee against excessive CPU use.
 
 Sidechains can be unassigned (silence), an input or an output bus. Acyclic routes use the same block; cyclic routes use the preceding block. Block duration is `1000 × frames / sampleRate` ms (about 5.33 ms at 48 kHz/256 frames). Optional main/sidechain alignment delays the main signal to reduce their time difference. Plugin lookahead is additional latency.
