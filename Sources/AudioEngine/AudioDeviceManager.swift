@@ -33,6 +33,13 @@ public final class AudioDeviceManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.refreshCoalescingDelay, execute: work)
     }
 
+    private var failedQueryRetries = 0
+    private func scheduleFailedQueryRetry() {
+        guard failedQueryRetries < 10 else { return }
+        failedQueryRetries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.scheduleRefresh() }
+    }
+
     public func refreshDevices() {
         pendingRefresh?.cancel(); pendingRefresh = nil
         var propertyAddress = AudioObjectPropertyAddress(
@@ -49,10 +56,10 @@ public final class AudioDeviceManager {
             nil,
             &dataSize
         )
-        guard status == noErr, dataSize > 0 else {
-            self.devices = []
-            return
-        }
+        // A failed query (the HAL is busy right after wake or a coreaudiod restart) is not
+        // "no devices": publishing an empty list would unassign every strip and bus. Keep
+        // the last list and try again shortly.
+        guard status == noErr, dataSize > 0 else { scheduleFailedQueryRetry(); return }
 
         let deviceCount = Int(dataSize) / MemoryLayout<AudioObjectID>.size
         var deviceIDs = [AudioObjectID](repeating: 0, count: deviceCount)
@@ -65,10 +72,8 @@ public final class AudioDeviceManager {
             &dataSize,
             &deviceIDs
         )
-        guard status == noErr else {
-            self.devices = []
-            return
-        }
+        guard status == noErr else { scheduleFailedQueryRetry(); return }
+        failedQueryRetries = 0
 
         let defaultInputID = getDefaultDevice(isInput: true)
         let defaultOutputID = getDefaultDevice(isInput: false)

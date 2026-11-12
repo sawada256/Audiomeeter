@@ -512,6 +512,61 @@ public final class AudiomeeterEngine {
         start()
     }
 
+    /// Tears down and recreates every device stream from a fresh device list, then starts.
+    ///
+    /// `restartEngine()` only stops and starts the existing IOProcs. Each stream captured
+    /// its device's AudioObjectID, nominal rate and buffer size when it was built, and
+    /// its drift resampler keeps its integrator and phase, so after sleep (USB devices
+    /// re-enumerated, the built-in device reset to its default buffer, a rate changed
+    /// while no listener fired) a plain restart reuses stale state and stays broken.
+    /// This re-resolves every stored UID, re-reads the A1 master clock, re-applies the
+    /// preferred clock, rebuilds every converter, and asks the plugins to clear their
+    /// internal buffers. Workers are relaunched only when the rate or block changed.
+    public func rebuildAndStart(devices: [AudioDeviceInfo], preferredRate: Double?, preferredFrames: UInt32?) {
+        stop()
+        os_unfair_lock_lock(stateLock)
+        let stripUIDs = stripSettings.mapValues { $0.deviceUID }
+        let busUIDs = busSettings.mapValues { $0.deviceUID }
+        os_unfair_lock_unlock(stateLock)
+        func resolve(_ uid: String?) -> AudioDeviceInfo? { uid.flatMap { uid in devices.first { $0.uid == uid } } }
+        for strip in allStrips {
+            stripDevices[strip] = resolve(stripUIDs[strip] ?? nil)
+            stripSourceAssigned[strip.rawValue] = stripDevices[strip] != nil
+        }
+        for bus in allBuses { busDevices[bus] = resolve(busUIDs[bus] ?? nil) }
+
+        let oldRate = engineSampleRate, oldFrames = bufferSize
+        masterDeviceID = busDevices[.A1]?.id
+        if let id = masterDeviceID {
+            let manager = AudioDeviceManager.shared
+            if let preferredRate, abs(manager.getDeviceSampleRate(id: id) - preferredRate) >= 1 { try? manager.setDeviceSampleRate(id: id, rate: preferredRate) }
+            if let preferredFrames, manager.getDeviceBufferSize(id: id) != preferredFrames { try? manager.setDeviceBufferSize(id: id, frames: preferredFrames) }
+            let rate = manager.getDeviceSampleRate(id: id)
+            engineSampleRate = rate > 0 ? rate : 48000
+            bufferSize = manager.getDeviceBufferSize(id: id)
+        }
+        // New converter objects: fresh resampler state, current device rate and buffer.
+        for strip in allStrips { configureInputIO(strip) }
+        for bus in allBuses where bus != .A1 { configureOutputIO(bus) }
+        for (_, dsp) in stripDSPs { dsp.reset() }
+        for (_, dsp) in busDSPs { dsp.reset() }
+        for index in stripWasIdle.indices { stripWasIdle[index] = false }
+        for (strip, _) in currentPans { currentPans[strip] = 0 }
+        if abs(oldRate - engineSampleRate) >= 1 || oldFrames != bufferSize { resetClockProcessing() }
+        for slot in inserts.values.flatMap({ $0 }) { slot.requestPluginReset() }
+        start()
+    }
+
+    /// True while an assigned stream could not be started (start error, or A1 running
+    /// on the fallback timer although a master device is assigned). The fallback timer
+    /// keeps the heartbeat moving, so the stall watchdog alone never notices this.
+    public var hasFailedStreams: Bool {
+        guard isRunning else { return false }
+        if masterDeviceID != nil && masterIOProcID == nil { return true }
+        return inputIOs.values.contains { $0.lastError != nil } || outputIOs.values.contains { $0.lastError != nil }
+            || dawOutputs.values.contains { $0.lastError != nil }
+    }
+
     // MARK: - Device Configuration
 
     public func assignInputDevice(strip: StripID, device: AudioDeviceInfo?) {
@@ -1036,6 +1091,20 @@ public final class AudiomeeterEngine {
     }
 
     // MARK: - Diagnostics (main thread)
+
+    /// One log line: clock, failed streams, and per-path ring health (wake/rebuild logging).
+    func diagnosticsSummary() -> String {
+        let report = diagnostics(resetPeak: false)
+        var parts = ["running=\(report.running)", "rate=\(Int(report.sampleRate))", "frames=\(report.bufferFrames)",
+                     "fallback=\(report.usingFallbackClock)", "overruns=\(report.cycleOverruns)"]
+        for path in report.inputs + report.outputs where path.mode != .none && path.mode != .internalReturn {
+            parts.append("\(path.name):\(path.mode.rawValue) u=\(path.underruns) o=\(path.overflows) ppm=\(Int(path.correctionPPM))")
+        }
+        let late = inserts.values.flatMap { $0 }.filter { $0.faultCode != 0 }.map { "\($0.config.name):fault\($0.faultCode)" }
+        if !late.isEmpty { parts.append("plugins=" + late.joined(separator: ",")) }
+        if !deviceErrors.isEmpty { parts.append("errors=" + deviceErrors.joined(separator: ";")) }
+        return parts.joined(separator: " ")
+    }
 
     func diagnostics(resetPeak: Bool) -> EngineDiagnostics {
         var report = EngineDiagnostics()

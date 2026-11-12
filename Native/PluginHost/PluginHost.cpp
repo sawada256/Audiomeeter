@@ -147,6 +147,14 @@ void vm_juce_prepare(void* p, double rate, int block) {
     plugin.instance->setRateAndBufferSizeDetails(rate, block);
     plugin.instance->prepareToPlay(rate, block);
 }
+// Clears the plugin's internal buffers (VST3 deactivate/activate), as a DAW does when
+// its transport restarts. Called on the worker render thread between blocks.
+void vm_juce_reset(void* p) {
+    auto& plugin = *static_cast<Plugin*>(p);
+    const ScopedLock lock(plugin.instance->getCallbackLock());
+    plugin.instance->reset();
+    plugin.dry.clear(); plugin.dryPosition = 0;
+}
 void vm_juce_process_side(void* p, float* audio, const float* side, int frames) {
     if (frames <= 0 || frames > capacity) return;
     auto& plugin = *static_cast<Plugin*>(p);

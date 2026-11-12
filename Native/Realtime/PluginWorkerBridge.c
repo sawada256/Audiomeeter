@@ -53,6 +53,7 @@ uint64_t vmw_late(void* handle) { VMWorkerProxy* p=handle;return p ? atomic_load
 uint64_t vmw_editor(void* handle) { VMWorkerProxy* p=handle;return p ? __atomic_add_fetch(&p->shared->editorCommand,1,__ATOMIC_RELEASE) : 0; }
 uint64_t vmw_editor_ack(void* handle) { VMWorkerProxy* p=handle;return p ? __atomic_load_n(&p->shared->editorAck,__ATOMIC_ACQUIRE) : 0; }
 uint64_t vmw_snapshot(void* handle) { VMWorkerProxy* p=handle;return p ? __atomic_add_fetch(&p->shared->snapshotCommand,1,__ATOMIC_RELEASE) : 0; }
+void vmw_plugin_reset(void* handle) { VMWorkerProxy* p=handle;if(p)__atomic_add_fetch(&p->shared->resetCommand,1,__ATOMIC_RELEASE); }
 uint64_t vmw_snapshot_ack(void* handle) { VMWorkerProxy* p=handle;return p ? __atomic_load_n(&p->shared->snapshotAck,__ATOMIC_ACQUIRE) : 0; }
 static void vmw_restart(VMWorkerProxy* p,uint64_t clearFrames) {
     const uint64_t dryCapacity=VMW_MAX_LATENCY+VMW_FRAMES+1;

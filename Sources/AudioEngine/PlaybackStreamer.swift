@@ -74,7 +74,10 @@ final class PlaybackStreamer: @unchecked Sendable {
         while vm_counter_load(stopCounter) == 0 {
             let wantedRate = Double(bitPattern: vm_counter_load(targetRateBits))
             let wantedGeneration = vm_counter_load(requestedGeneration)
-            if wantedRate < 8000 { usleep(5000); continue }
+            // Idle waits are long: the ring holds several seconds, and a loaded but paused
+            // or finished file otherwise woke this thread 200-330 times a second forever.
+            // Only a seek waits on them, and 20 ms is well below what a user notices.
+            if wantedRate < 8000 { usleep(20_000); continue }
             if wantedGeneration != generation || wantedRate != rate {
                 // New segment: reposition, rebuild the converter, then publish where it begins.
                 if wantedRate != rate || converter == nil {
@@ -97,8 +100,8 @@ final class PlaybackStreamer: @unchecked Sendable {
                 vm_counter_store(readyGenerationCounter, generation)
             }
             guard let converter, let output else { return }
-            if atEnd { usleep(5000); continue }
-            if ring.availableWrite() < Int(output.frameCapacity) { usleep(3000); continue }
+            if atEnd { usleep(20_000); continue }
+            if ring.availableWrite() < Int(output.frameCapacity) { usleep(20_000); continue }
             var status: AVAudioConverterOutputStatus = .error
             var error: NSError?
             output.frameLength = 0

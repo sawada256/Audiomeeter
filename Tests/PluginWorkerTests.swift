@@ -77,6 +77,17 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         gain.setMIDIInput(nil)
         precondition(MIDIPluginRouter.shared.isEmpty)
         fflush(stdout); print("Soft bypass keeps latency, parameters list/set, MIDI input ring")
+        // Stream restart (wake / engine rebuild): the plugin is reset in place, keeps its
+        // parameters, and the worker carries on without a fault or a relaunch.
+        let pid = gain.workerProcessID
+        gain.requestPluginReset()
+        precondition(abs(settle(0.4, blocks: 6) - 0.2) < 0.0001 && gain.status.isEmpty && gain.workerProcessID == pid, "Plugin reset must keep the worker and its parameters")
+        // A late fault inside the post-rebuild grace period is cleared, not killed.
+        gain.markLateForTesting()
+        gain.refresh(tolerateLateness: true)
+        precondition(gain.faultCode == 0 && gain.workerProcessID == pid, "Grace period must clear a late fault without killing the worker")
+        precondition(abs(settle(0.4, blocks: 6) - 0.2) < 0.0001 && gain.status.isEmpty)
+        fflush(stdout); print("Plugin reset in place and post-rebuild lateness grace")
         side.reset()
         for i in 0..<6 {
             b.update(repeating: i == 0 ? 1 : 0,count:1024)

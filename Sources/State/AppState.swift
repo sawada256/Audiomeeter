@@ -5,6 +5,7 @@ import CoreAudio
 import Combine
 import VMNative
 import ServiceManagement
+import os
 
 /// Observable application state bridging UI and real-time AudiomeeterEngine
 @MainActor
@@ -210,14 +211,128 @@ public final class AppState: ObservableObject {
         strips[strip]?.pan = value; engine.updateStripSettings(strip: strip) { $0.pan = value }; saveSettings()
     }
     private func checkAudioRecovery() {
-        guard automaticDeviceRestart, !isStartingAudio, !isUIPreview, engine.isRunning else { lastAudioProgress = Date(); return }
+        // Maintenance (dark) wakes run this timer for a few seconds with the audio
+        // hardware still powered down; restarting against it only makes things worse.
+        guard automaticDeviceRestart, !isStartingAudio, !isUIPreview, !systemAsleep, engine.isRunning else { lastAudioProgress = Date(); return }
         let heartbeat = engine.renderHeartbeat
-        if heartbeat != lastHeartbeat { lastHeartbeat = heartbeat; lastAudioProgress = Date(); return }
-        if Date().timeIntervalSince(lastAudioProgress) > 3 && Date().timeIntervalSince(lastAutoRestart) > 10 {
-            lastAutoRestart = Date(); lastAudioProgress = Date()
-            deviceManager.refreshDevices(); refreshDevices()
-            engine.restartEngine(); reportDeviceErrors()
+        if heartbeat == lastHeartbeat {
+            if Date().timeIntervalSince(lastAudioProgress) > 3 && Date().timeIntervalSince(lastAutoRestart) > 10 {
+                lastAutoRestart = Date(); lastAudioProgress = Date()
+                rebuildAudioEngine(reason: "stalled")
+            }
+            return
         }
+        lastHeartbeat = heartbeat; lastAudioProgress = Date()
+        // A stream that failed to start (A1 on the fallback timer, or a secondary device
+        // that refused to start) is never retried by the stall check above, because the
+        // fallback timer keeps the heartbeat moving. Retry with backoff, then give up
+        // until the next device change, wake or manual restart.
+        if engine.hasFailedStreams {
+            let delays: [TimeInterval] = [2, 5, 15, 30, 60]
+            if failedStreamRetries < delays.count, Date().timeIntervalSince(lastRebuild) >= delays[failedStreamRetries] {
+                failedStreamRetries += 1
+                rebuildAudioEngine(reason: "stream start failed (attempt \(failedStreamRetries))", resetRetries: false)
+            }
+        } else if Date().timeIntervalSince(lastRebuild) > 5 {
+            failedStreamRetries = 0
+        }
+    }
+
+    // MARK: Sleep / wake
+
+    /// True between the system's will-sleep and did-wake notifications.
+    private(set) var systemAsleep = false
+    private var failedStreamRetries = 0
+    private var lastRebuild = Date.distantPast
+    private var pendingWakeRebuild: DispatchWorkItem?
+    private var sleepObservers: [NSObjectProtocol] = []
+    /// Plugins may miss deadlines while they warm up after a rebuild; see HostedInsert.refresh.
+    var pluginLatenessGraceUntil = Date.distantPast
+    let engineLog = Logger(subsystem: "com.audiomeeter.app", category: "engine")
+
+    func observeSystemSleep() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.systemWillSleep() }
+        })
+        sleepObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.systemDidWake() }
+        })
+        // Safety net: the engine stays stopped until a wake is seen, so also treat the
+        // displays coming back as one should did-wake ever be missed. Maintenance wakes
+        // keep the displays off, so they do not trigger this.
+        sleepObservers.append(center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.systemAsleep == true { self?.systemDidWake() } }
+        })
+    }
+
+    /// Stops every IOProc before the hardware powers down, so nothing keeps running against
+    /// a sleeping device and no plugin worker is declared late across the sleep gap.
+    private func systemWillSleep() {
+        pendingWakeRebuild?.cancel(); pendingWakeRebuild = nil
+        systemAsleep = true
+        guard !isStartingAudio, !isUIPreview, !isShuttingDown else { return }
+        engineLog.info("will sleep: stopping engine \(self.engine.diagnosticsSummary(), privacy: .public)")
+        engine.stop()
+        isEngineRunning = engine.isRunning
+    }
+
+    /// After wake the HAL re-enumerates USB devices and resets the built-in device, in
+    /// bursts over a second or so. Wait for it to settle, then rebuild every stream from
+    /// the fresh device list rather than resuming the pre-sleep ones.
+    private func systemDidWake() {
+        systemAsleep = false
+        lastAudioProgress = Date()
+        guard !isUIPreview, !isShuttingDown else { return }
+        pendingWakeRebuild?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.systemAsleep, !self.isShuttingDown else { return }
+                self.pendingWakeRebuild = nil
+                if self.isStartingAudio { return }
+                self.rebuildAudioEngine(reason: "wake")
+                // Record how the rebuilt engine settled, so the next failure documents itself.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.engineLog.info("5 s after wake: \(self.engine.diagnosticsSummary(), privacy: .public)")
+                    }
+                }
+            }
+        }
+        pendingWakeRebuild = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    /// Re-enumerates devices and rebuilds the engine from scratch (wake, stall, manual restart).
+    func rebuildAudioEngine(reason: String, resetRetries: Bool = true) {
+        guard !isStartingAudio, !isUIPreview, !isShuttingDown else { return }
+        if resetRetries { failedStreamRetries = 0 }
+        lastRebuild = Date(); lastAudioProgress = Date()
+        pluginLatenessGraceUntil = Date().addingTimeInterval(10)
+        engineLog.notice("rebuild (\(reason, privacy: .public)) before: \(self.engine.diagnosticsSummary(), privacy: .public)")
+        let rateBefore = engine.engineSampleRate
+        deviceManager.refreshDevices()
+        inputDevices = deviceManager.getInputDevices()
+        outputDevices = deviceManager.getOutputDevices()
+        rememberConnectedDeviceNames()
+        if recorderPlayer.isRecording, let uid = buses[.A1]?.deviceUID,
+           let device = outputDevices.first(where: { $0.uid == uid }), abs(device.sampleRate - rateBefore) >= 1 {
+            recorderPlayer.stopRecording()
+            audioError = L10n.text("マスターデバイスのサンプルレートが変更されたため、録音を終了しました。")
+        }
+        engine.rebuildAndStart(devices: deviceManager.devices, preferredRate: preferredRate, preferredFrames: preferredBuffer)
+        if recorderPlayer.isRecording && abs(engine.engineSampleRate - rateBefore) >= 1 {
+            recorderPlayer.stopRecording()
+            audioError = L10n.text("マスターデバイスのサンプルレートが変更されたため、録音を終了しました。")
+        }
+        isEngineRunning = engine.isRunning
+        engineSampleRate = engine.engineSampleRate
+        engineBufferSize = engine.bufferSize
+        lastHeartbeat = engine.renderHeartbeat
+        reportDeviceErrors()
+        updateInsertLatency()
+        engineLog.notice("rebuild (\(reason, privacy: .public)) done: \(self.engine.diagnosticsSummary(), privacy: .public)")
     }
     private var appPollTimer: Timer?
     private let appQueryQueue = DispatchQueue(label: "Audiomeeter.app-volume-query", qos: .utility)
@@ -287,8 +402,10 @@ public final class AppState: ObservableObject {
                     self.reportDeviceErrors()
                     self.startMeterPolling()
                     self.startAppPolling()
+                    self.pluginLatenessGraceUntil = Date().addingTimeInterval(10)
                 }
             }
+            observeSystemSleep()
             DispatchQueue.global(qos: .userInitiated).async(execute: startup)
         }
     }
@@ -675,9 +792,7 @@ public final class AppState: ObservableObject {
 
     public func restartAudioEngine() {
         guard !isStartingAudio else { return }
-        engine.restartEngine()
-        isEngineRunning = engine.isRunning
-        reportDeviceErrors()
+        rebuildAudioEngine(reason: "manual")
     }
 
     // MARK: - Meter & Transport Polling (Smooth 60 FPS)
@@ -1036,7 +1151,7 @@ extension AppState {
             for slot in engine.inserts[target] ?? [] {
                 let id = slot.config.id
                 if slot.needsEditorRecovery { restarts.append((target, id, true)); continue }
-                slot.refresh()
+                slot.refresh(tolerateLateness: now < pluginLatenessGraceUntil)
                 // Automatic recovery for crashed or late workers: wait 2 s, at most 3 times per minute.
                 let code = slot.faultCode
                 if automaticPluginRestart && (code == 2 || code == 3) {
@@ -1087,6 +1202,9 @@ extension AppState {
 
     public func shutdown() {
         isShuttingDown = true
+        pendingWakeRebuild?.cancel()
+        for observer in sleepObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        sleepObservers.removeAll()
         if isStartingAudio { saveWork?.cancel(); writeSettings(); return }
         engine.stop()
         recorderPlayer.stopRecording()

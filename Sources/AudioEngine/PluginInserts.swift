@@ -160,7 +160,7 @@ final class HostedInsert {
     }
     deinit { dispose(); sideBuffer.deallocate(); partBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter) }
     private func launch(rate: Double, block: UInt32) throws {
-        self.rate = rate; self.block = block; faultMessage = nil; started = Date(); parametersLoaded = false
+        self.rate = rate; self.block = block; faultMessage = nil; started = Date(); parametersLoaded = false; metadataStamp = nil
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("audiomeeter-worker-\(token)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -224,13 +224,28 @@ final class HostedInsert {
         if vmw_fault(handle) != 0 { return L10n.text("処理が間に合いません。遅延を保ってバイパス中") }
         return vmw_ready(handle) == 0 ? L10n.text("読込中…") : ""
     }
-    func refresh() {
+    /// Modification stamp of the last metadata.json parsed. The worker rewrites it only on
+    /// snapshots, so re-reading and re-parsing a possibly large plugin state every second
+    /// (this runs once per second per insert) is skipped while it is unchanged.
+    private var metadataStamp: (Date, Int)?
+    /// `tolerateLateness`: right after a wake or engine rebuild a heavy plugin can miss the
+    /// 0.25 s deadline once while it warms up. Clear that late fault instead of killing a
+    /// worker that is alive and loaded; a crash or load failure is still handled as before.
+    func refresh(tolerateLateness: Bool = false) {
         guard let handle else { return }
-        if let data = try? Data(contentsOf: directory.appendingPathComponent("metadata.json")),
+        let metadataURL = directory.appendingPathComponent("metadata.json")
+        let attributes = try? FileManager.default.attributesOfItem(atPath: metadataURL.path)
+        let stamp = (attributes?[.modificationDate] as? Date).map { ($0, (attributes?[.size] as? Int) ?? 0) }
+        if stamp == nil || metadataStamp == nil || stamp! != metadataStamp!,
+           let data = try? Data(contentsOf: metadataURL),
            let metadata = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            metadataStamp = stamp
             if let name = metadata["name"] as? String { config.name = name }
             if let state = metadata["state"] as? String { config.state = state }
             if let error = metadata["error"] as? String { faultMessage = error }
+        }
+        if tolerateLateness, vmw_fault(handle) == 3, vmw_ready(handle) == 1, faultMessage == nil, worker?.isRunning == true {
+            vmw_set_fault(handle, 0)
         }
         if !parametersLoaded, vmw_ready(handle) == 1,
            let data = try? Data(contentsOf: directory.appendingPathComponent("parameters.json")),
@@ -287,6 +302,10 @@ final class HostedInsert {
         else { vmw_process(handle, buffer, sideBuffer, Int32(frames)) }
     }
     func showEditor() { editorRecoveries = 0; requestEditor() }
+    /// Asks the plugin to clear its internal buffers before its next block (stream restart).
+    func requestPluginReset() { if let handle { vmw_plugin_reset(handle) } }
+    /// Test hook: marks the worker late, as the render thread does after missed deadlines.
+    func markLateForTesting() { if let handle { vmw_set_fault(handle, 3) } }
     func requestSnapshot() { if let handle { snapshotToken = vmw_snapshot(handle) } }
     var snapshotReady: Bool { handle == nil || vmw_snapshot_ack(handle) >= snapshotToken || vmw_fault(handle) != 0 }
     func snapshot() -> InsertConfig { refresh(); return config }

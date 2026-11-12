@@ -32,6 +32,7 @@ int vm_juce_has_bypass(void*);
 void vm_juce_set_parameter(void*,int,float);
 const char* vm_juce_parameters(void*);
 void vm_juce_set_touch_callback(void*,void(*)(void*,int),void*);
+void vm_juce_reset(void*);
 }
 class PluginWorker final : public JUCEApplication, private Timer {
     void* plugin=nullptr;
@@ -42,7 +43,7 @@ class PluginWorker final : public JUCEApplication, private Timer {
     uint32_t midiScratch[VMW_MIDI_EVENTS];
     std::thread audio;
     std::atomic<bool> quitting{false};
-    uint64_t editorSeen=0, snapshotSeen=0;
+    uint64_t editorSeen=0, snapshotSeen=0, resetSeen=0;
     int snapshots=0;
     double rate=48000;
     bool editorWasVisible=false;
@@ -118,6 +119,8 @@ public:
     void render() {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         makeRealtime(rate,shared->quantum);
+        mach_timebase_info_data_t base; mach_timebase_info(&base);
+        resetSeen=__atomic_load_n(&shared->resetCommand,__ATOMIC_ACQUIRE);
         while(!quitting.load()) {
             if(sem_wait(wake)!=0)continue;
             if(quitting.load())break;
@@ -128,6 +131,10 @@ public:
             if(!next)continue;
             uint32_t submitted=1;
             if(!__atomic_compare_exchange_n(&next->state,&submitted,2,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))continue;
+            // Host stream restarted (wake, engine rebuild): drop the plugin's buffered
+            // history so it does not splice pre-gap audio onto the new stream.
+            const uint64_t reset=__atomic_load_n(&shared->resetCommand,__ATOMIC_ACQUIRE);
+            if(reset!=resetSeen) { resetSeen=reset; vm_juce_reset(plugin); }
             memcpy(next->output,next->input,shared->quantum*2*sizeof(float));
             const uint64_t begin=mach_absolute_time();
             // Parameter changes from MIDI learn, applied before the block they affect.
@@ -140,7 +147,6 @@ public:
             __atomic_store_n(&shared->midiRead,read,__ATOMIC_RELEASE);
             vm_juce_process_ex(plugin,next->output,next->side,shared->quantum,midiScratch,midiCount,(int)__atomic_load_n(&shared->bypass,__ATOMIC_ACQUIRE),
                                next->parts,(int)__atomic_load_n(&shared->partCount,__ATOMIC_ACQUIRE));
-            mach_timebase_info_data_t base; mach_timebase_info(&base);
             __atomic_store_n(&shared->renderMicros,(uint32_t)((mach_absolute_time()-begin)*base.numer/jmax(1u,base.denom)/1000),__ATOMIC_RELEASE);
             int latency=vm_juce_latency(plugin);
             __atomic_store_n(&shared->latency,(uint32_t)jmax(0,latency),__ATOMIC_RELEASE);
