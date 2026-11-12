@@ -48,7 +48,7 @@ Sidechains can be unassigned (silence), an input or an output bus. Acyclic route
 
 Audio settings expose sample rate, buffer size, channel mapping and delay compensation. "Hardware inputs" (3–5) and "Physical output buses" (A1–A3 to A1–A5) set the mixer size; hidden strips and buses release their devices and keep their assignment. Inputs and outputs on the A1 device itself are read and written directly in the master callback, without rings or clock correction. Smaller buffers reduce latency but increase CPU/dropout risk; hardware may restrict supported values. Select left/right channels from the device's advertised channel count. Mappings are currently saved per bus, not as per-device presets.
 
-Output-bus alignment delays faster buses to match the slowest plugin path. Disable it for independent low-latency monitoring. Plugin latency is shown in samples and milliseconds. Automatic device recovery and launch at login are configurable. The engine stops before the Mac sleeps; after wake it re-reads the device list, rebuilds every input and output stream and resets the plugins' internal buffers. "Restart Audio Engine" performs the same rebuild.
+Output-bus alignment delays faster buses to match the slowest plugin path. Disable it for independent low-latency monitoring. Plugin latency is shown in samples and milliseconds. Automatic device recovery and launch at login are configurable. The engine stops before the Mac sleeps; after wake it re-reads the device list, rebuilds every input and output stream and resets the plugins' internal buffers. "Restart Audio Engine" performs the same rebuild and also relaunches the plugin worker processes, matching an app relaunch.
 
 ## App trims, hotkeys and mini mixer
 

@@ -94,6 +94,15 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         gain.refresh()
         precondition(gain.faultCode == 0 && gain.status.isEmpty && gain.workerProcessID == pid, "Grace must keep the worker alive")
         fflush(stdout); print("Plugin reset in place and post-rebuild lateness grace")
+        // Manual restart: snapshot, then a fresh worker process that keeps the parameters.
+        gain.requestSnapshot()
+        for _ in 0..<50 { if gain.snapshotReady { break }; usleep(10000) }
+        precondition(gain.snapshotReady)
+        gain.retry()
+        for _ in 0..<750 { gain.refresh(); if gain.status.isEmpty { break }; usleep(20000) }
+        precondition(gain.status.isEmpty && gain.workerProcessID != pid, "Restart must start a new worker")
+        precondition(abs(settle(0.4, blocks: 8) - 0.2) < 0.0001, "Relaunched worker must keep its parameters")
+        fflush(stdout); print("Manual restart relaunches the worker with its saved state")
         side.reset()
         for i in 0..<6 {
             b.update(repeating: i == 0 ? 1 : 0,count:1024)

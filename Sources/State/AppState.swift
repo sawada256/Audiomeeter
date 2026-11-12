@@ -303,9 +303,10 @@ public final class AppState: ObservableObject {
     }
 
     /// Re-enumerates devices and rebuilds the engine from scratch (wake, stall, manual restart).
-    /// `resetPlugins` (wake, manual restart) also clears every plugin's internal buffers;
+    /// `resetPlugins` (wake) clears every plugin's internal buffers in place, and
+    /// `relaunchPlugins` (manual restart) starts fresh worker processes, like an app relaunch;
     /// the stall and failed-stream retries leave plugin state alone.
-    func rebuildAudioEngine(reason: String, resetRetries: Bool = true, resetPlugins: Bool = false) {
+    func rebuildAudioEngine(reason: String, resetRetries: Bool = true, resetPlugins: Bool = false, relaunchPlugins: Bool = false) {
         guard !isStartingAudio, !isUIPreview, !isShuttingDown else { return }
         if resetRetries { failedStreamRetries = 0 }
         lastRebuild = Date(); lastAudioProgress = Date()
@@ -320,7 +321,7 @@ public final class AppState: ObservableObject {
             recorderPlayer.stopRecording()
             audioError = L10n.text("マスターデバイスのサンプルレートが変更されたため、録音を終了しました。")
         }
-        engine.rebuildAndStart(devices: deviceManager.devices, preferredRate: preferredRate, preferredFrames: preferredBuffer, resetPlugins: resetPlugins)
+        engine.rebuildAndStart(devices: deviceManager.devices, preferredRate: preferredRate, preferredFrames: preferredBuffer, resetPlugins: resetPlugins, relaunchPlugins: relaunchPlugins)
         if recorderPlayer.isRecording && abs(engine.engineSampleRate - rateBefore) >= 1 {
             recorderPlayer.stopRecording()
             audioError = L10n.text("マスターデバイスのサンプルレートが変更されたため、録音を終了しました。")
@@ -790,7 +791,7 @@ public final class AppState: ObservableObject {
 
     public func restartAudioEngine() {
         guard !isStartingAudio else { return }
-        rebuildAudioEngine(reason: "manual", resetPlugins: true)
+        rebuildAudioEngine(reason: "manual", resetPlugins: true, relaunchPlugins: true)
     }
 
     // MARK: - Meter & Transport Polling (Smooth 60 FPS)
