@@ -82,11 +82,17 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         let pid = gain.workerProcessID
         gain.requestPluginReset()
         precondition(abs(settle(0.4, blocks: 6) - 0.2) < 0.0001 && gain.status.isEmpty && gain.workerProcessID == pid, "Plugin reset must keep the worker and its parameters")
-        // A late fault inside the post-rebuild grace period is cleared, not killed.
-        gain.markLateForTesting()
-        gain.refresh(tolerateLateness: true)
-        precondition(gain.faultCode == 0 && gain.workerProcessID == pid, "Grace period must clear a late fault without killing the worker")
-        precondition(abs(settle(0.4, blocks: 6) - 0.2) < 0.0001 && gain.status.isEmpty)
+        // After a rebuild the worker may stall longer than missLimit (24 blocks here) while it
+        // warms up. With the grace armed it must come back wet, unfaulted, with the same pid.
+        gain.armLatenessGrace(seconds: 5); gain.reset()
+        _ = settle(0.4, blocks: 3)
+        kill(pid!, SIGSTOP)
+        _ = settle(0.4, blocks: 40)
+        precondition(gain.faultCode == 0, "A stall inside the grace must not fault")
+        kill(pid!, SIGCONT)
+        precondition(abs(settle(0.4, blocks: 8) - 0.2) < 0.0001, "Worker must return to wet after the stall")
+        gain.refresh()
+        precondition(gain.faultCode == 0 && gain.status.isEmpty && gain.workerProcessID == pid, "Grace must keep the worker alive")
         fflush(stdout); print("Plugin reset in place and post-rebuild lateness grace")
         side.reset()
         for i in 0..<6 {

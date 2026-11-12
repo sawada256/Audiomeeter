@@ -14,6 +14,8 @@ typedef struct {
     sem_t* wake;
     int fd;
     uint32_t quantum, offset, wet, fault, misses, missLimit;
+    // Blocks during which a missed deadline is counted but cannot fault (host-local).
+    uint32_t grace;
     uint64_t sequence, dryPosition;
     float input[VMW_FRAMES*2], side[VMW_FRAMES*2], output[VMW_FRAMES*2];
     // Para-out parts, read out in step with `output`. Heap, not inline: four
@@ -67,6 +69,13 @@ static void vmw_restart(VMWorkerProxy* p,uint64_t clearFrames) {
         if(state==1||state==3)__atomic_compare_exchange_n(&p->shared->packets[i].state,&state,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     }
 }
+// After a stream restart (wake, engine rebuild) a heavy plugin can take a few seconds
+// to catch up, which would otherwise exceed missLimit and get a healthy worker killed.
+// Call with IO stopped; vmw_reset keeps it. Misses during the grace are still counted.
+void vmw_arm_grace(void* handle,double seconds) {
+    VMWorkerProxy* p=handle;if(!p||seconds<=0)return;
+    p->grace=(uint32_t)fmin(1e6,ceil(seconds*4.0)*p->missLimit);
+}
 void vmw_reset(void* handle) {
     VMWorkerProxy* p=handle;if(!p)return;
     vmw_restart(p,VMW_MAX_LATENCY+VMW_FRAMES+1);
@@ -102,8 +111,9 @@ void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,
                     __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);p->wet=1;p->misses=0;
                 } else if(vmw_ready(p)==1&&!vmw_fault(p)) {
                     atomic_fetch_add(&p->late,1);
-                    if(++p->misses>=p->missLimit) vmw_set_fault(p,3);
+                    if(!p->grace&&++p->misses>=p->missLimit) vmw_set_fault(p,3);
                 }
+                if(p->grace) --p->grace;
             }
         }
         uint32_t o=p->offset*2;

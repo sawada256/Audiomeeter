@@ -228,10 +228,7 @@ final class HostedInsert {
     /// snapshots, so re-reading and re-parsing a possibly large plugin state every second
     /// (this runs once per second per insert) is skipped while it is unchanged.
     private var metadataStamp: (Date, Int)?
-    /// `tolerateLateness`: right after a wake or engine rebuild a heavy plugin can miss the
-    /// 0.25 s deadline once while it warms up. Clear that late fault instead of killing a
-    /// worker that is alive and loaded; a crash or load failure is still handled as before.
-    func refresh(tolerateLateness: Bool = false) {
+    func refresh() {
         guard let handle else { return }
         let metadataURL = directory.appendingPathComponent("metadata.json")
         let attributes = try? FileManager.default.attributesOfItem(atPath: metadataURL.path)
@@ -243,9 +240,6 @@ final class HostedInsert {
             if let name = metadata["name"] as? String { config.name = name }
             if let state = metadata["state"] as? String { config.state = state }
             if let error = metadata["error"] as? String { faultMessage = error }
-        }
-        if tolerateLateness, vmw_fault(handle) == 3, vmw_ready(handle) == 1, faultMessage == nil, worker?.isRunning == true {
-            vmw_set_fault(handle, 0)
         }
         if !parametersLoaded, vmw_ready(handle) == 1,
            let data = try? Data(contentsOf: directory.appendingPathComponent("parameters.json")),
@@ -304,8 +298,8 @@ final class HostedInsert {
     func showEditor() { editorRecoveries = 0; requestEditor() }
     /// Asks the plugin to clear its internal buffers before its next block (stream restart).
     func requestPluginReset() { if let handle { vmw_plugin_reset(handle) } }
-    /// Test hook: marks the worker late, as the render thread does after missed deadlines.
-    func markLateForTesting() { if let handle { vmw_set_fault(handle, 3) } }
+    /// After a stream restart, missed deadlines for `seconds` do not fault the worker (IO stopped).
+    func armLatenessGrace(seconds: Double) { if let handle { vmw_arm_grace(handle, seconds) } }
     func requestSnapshot() { if let handle { snapshotToken = vmw_snapshot(handle) } }
     var snapshotReady: Bool { handle == nil || vmw_snapshot_ack(handle) >= snapshotToken || vmw_fault(handle) != 0 }
     func snapshot() -> InsertConfig { refresh(); return config }

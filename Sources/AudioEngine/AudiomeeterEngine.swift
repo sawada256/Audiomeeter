@@ -522,7 +522,7 @@ public final class AudiomeeterEngine {
     /// This re-resolves every stored UID, re-reads the A1 master clock, re-applies the
     /// preferred clock, rebuilds every converter, and asks the plugins to clear their
     /// internal buffers. Workers are relaunched only when the rate or block changed.
-    public func rebuildAndStart(devices: [AudioDeviceInfo], preferredRate: Double?, preferredFrames: UInt32?) {
+    public func rebuildAndStart(devices: [AudioDeviceInfo], preferredRate: Double?, preferredFrames: UInt32?, resetPlugins: Bool) {
         stop()
         os_unfair_lock_lock(stateLock)
         let stripUIDs = stripSettings.mapValues { $0.deviceUID }
@@ -553,7 +553,10 @@ public final class AudiomeeterEngine {
         for index in stripWasIdle.indices { stripWasIdle[index] = false }
         for (strip, _) in currentPans { currentPans[strip] = 0 }
         if abs(oldRate - engineSampleRate) >= 1 || oldFrames != bufferSize { resetClockProcessing() }
-        for slot in inserts.values.flatMap({ $0 }) { slot.requestPluginReset() }
+        for slot in inserts.values.flatMap({ $0 }) {
+            if resetPlugins { slot.requestPluginReset() }
+            slot.armLatenessGrace(seconds: 5)
+        }
         start()
     }
 

@@ -44,6 +44,7 @@ uint64_t vmw_snapshot_ack(void* handle);
 void vmw_plugin_reset(void* handle);
 void vmw_seed_latency(void*, int);
 void vmw_reset(void* handle);
+void vmw_arm_grace(void* handle,double seconds);
 void vmw_resync(void* handle);
 void vmw_set_soft_bypass(void* handle,int enabled);
 int vmw_has_bypass_parameter(void* handle);

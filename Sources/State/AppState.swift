@@ -246,8 +246,6 @@ public final class AppState: ObservableObject {
     private var lastRebuild = Date.distantPast
     private var pendingWakeRebuild: DispatchWorkItem?
     private var sleepObservers: [NSObjectProtocol] = []
-    /// Plugins may miss deadlines while they warm up after a rebuild; see HostedInsert.refresh.
-    var pluginLatenessGraceUntil = Date.distantPast
     let engineLog = Logger(subsystem: "com.audiomeeter.app", category: "engine")
 
     func observeSystemSleep() {
@@ -272,7 +270,7 @@ public final class AppState: ObservableObject {
         pendingWakeRebuild?.cancel(); pendingWakeRebuild = nil
         systemAsleep = true
         guard !isStartingAudio, !isUIPreview, !isShuttingDown else { return }
-        engineLog.info("will sleep: stopping engine \(self.engine.diagnosticsSummary(), privacy: .public)")
+        engineLog.notice("will sleep: stopping engine \(self.engine.diagnosticsSummary(), privacy: .public)")
         engine.stop()
         isEngineRunning = engine.isRunning
     }
@@ -290,12 +288,12 @@ public final class AppState: ObservableObject {
                 guard let self, !self.systemAsleep, !self.isShuttingDown else { return }
                 self.pendingWakeRebuild = nil
                 if self.isStartingAudio { return }
-                self.rebuildAudioEngine(reason: "wake")
+                self.rebuildAudioEngine(reason: "wake", resetPlugins: true)
                 // Record how the rebuilt engine settled, so the next failure documents itself.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        self.engineLog.info("5 s after wake: \(self.engine.diagnosticsSummary(), privacy: .public)")
+                        self.engineLog.notice("5 s after wake: \(self.engine.diagnosticsSummary(), privacy: .public)")
                     }
                 }
             }
@@ -305,11 +303,12 @@ public final class AppState: ObservableObject {
     }
 
     /// Re-enumerates devices and rebuilds the engine from scratch (wake, stall, manual restart).
-    func rebuildAudioEngine(reason: String, resetRetries: Bool = true) {
+    /// `resetPlugins` (wake, manual restart) also clears every plugin's internal buffers;
+    /// the stall and failed-stream retries leave plugin state alone.
+    func rebuildAudioEngine(reason: String, resetRetries: Bool = true, resetPlugins: Bool = false) {
         guard !isStartingAudio, !isUIPreview, !isShuttingDown else { return }
         if resetRetries { failedStreamRetries = 0 }
         lastRebuild = Date(); lastAudioProgress = Date()
-        pluginLatenessGraceUntil = Date().addingTimeInterval(10)
         engineLog.notice("rebuild (\(reason, privacy: .public)) before: \(self.engine.diagnosticsSummary(), privacy: .public)")
         let rateBefore = engine.engineSampleRate
         deviceManager.refreshDevices()
@@ -321,7 +320,7 @@ public final class AppState: ObservableObject {
             recorderPlayer.stopRecording()
             audioError = L10n.text("マスターデバイスのサンプルレートが変更されたため、録音を終了しました。")
         }
-        engine.rebuildAndStart(devices: deviceManager.devices, preferredRate: preferredRate, preferredFrames: preferredBuffer)
+        engine.rebuildAndStart(devices: deviceManager.devices, preferredRate: preferredRate, preferredFrames: preferredBuffer, resetPlugins: resetPlugins)
         if recorderPlayer.isRecording && abs(engine.engineSampleRate - rateBefore) >= 1 {
             recorderPlayer.stopRecording()
             audioError = L10n.text("マスターデバイスのサンプルレートが変更されたため、録音を終了しました。")
@@ -402,7 +401,6 @@ public final class AppState: ObservableObject {
                     self.reportDeviceErrors()
                     self.startMeterPolling()
                     self.startAppPolling()
-                    self.pluginLatenessGraceUntil = Date().addingTimeInterval(10)
                 }
             }
             observeSystemSleep()
@@ -792,7 +790,7 @@ public final class AppState: ObservableObject {
 
     public func restartAudioEngine() {
         guard !isStartingAudio else { return }
-        rebuildAudioEngine(reason: "manual")
+        rebuildAudioEngine(reason: "manual", resetPlugins: true)
     }
 
     // MARK: - Meter & Transport Polling (Smooth 60 FPS)
@@ -1151,7 +1149,7 @@ extension AppState {
             for slot in engine.inserts[target] ?? [] {
                 let id = slot.config.id
                 if slot.needsEditorRecovery { restarts.append((target, id, true)); continue }
-                slot.refresh(tolerateLateness: now < pluginLatenessGraceUntil)
+                slot.refresh()
                 // Automatic recovery for crashed or late workers: wait 2 s, at most 3 times per minute.
                 let code = slot.faultCode
                 if automaticPluginRestart && (code == 2 || code == 3) {
