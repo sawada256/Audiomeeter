@@ -135,7 +135,9 @@ extension AppState {
         case .scene:
             switch command.value {
             case .text(let name): recallScene(named: name)
-            case .number(let number) where scenes.indices.contains(Int(number)): recallScene(scenes[Int(number)].id)
+            case .number(let number):
+                // `Scene = 1e30` parses as a finite number; Int(_:) would trap on it.
+                if let index = MacroScript.index(number), scenes.indices.contains(index) { recallScene(scenes[index].id) }
             default: break
             }
         case .recorder:

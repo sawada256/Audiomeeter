@@ -136,6 +136,13 @@ enum MacroScript {
 
     private enum Outcome { case success(MacroCommand), failure(String) }
 
+    /// Index written as a number (`Scene = 2`): truncated like `Int(_:)`, but nil
+    /// instead of a trap for values an Int cannot hold (`Scene = 1e30`).
+    static func index(_ number: Float) -> Int? {
+        guard number.isFinite, abs(number) < 1e9 else { return nil }
+        return Int(number)
+    }
+
     /// Splits on ';' outside double quotes.
     private static func splitStatements(_ line: String) -> [String] {
         var parts: [String] = [], current = "", quoted = false
