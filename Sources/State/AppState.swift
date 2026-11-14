@@ -796,10 +796,18 @@ public final class AppState: ObservableObject {
 
     // MARK: - Meter & Transport Polling (Smooth 60 FPS)
 
+    /// Tick rate while no window can show meters: retired chain snapshots are still
+    /// reclaimed and the recorder still notices the end of a file, without waking the
+    /// CPU at the full meter rate while the mixer sits hidden in the background.
+    private static let hiddenMeterRate = 4.0
     private func startMeterPolling() {
+        meterTimer?.invalidate()
+        let visible = meterWindowVisible()
+        meterTimerVisible = visible
+        let rate = visible ? meterRefreshRate : Self.hiddenMeterRate
         // The timer fires on the main run loop, so it can run its work in place
         // instead of scheduling a Task every frame.
-        let timer = Timer(timeInterval: 1.0 / meterRefreshRate, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / rate, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self = self else { return }
                 self.engine.reclaimRetiredChains()
@@ -807,7 +815,9 @@ public final class AppState: ObservableObject {
                 // layout pass, which is most of this app's own CPU use. Skip them while
                 // no window can show them (hidden, minimized, covered, display asleep)
                 // and when nothing moved (silence), so idle meters cost nothing.
-                if self.meterWindowVisible() {
+                let visible = self.meterWindowVisible()
+                if visible != self.meterTimerVisible { self.startMeterPolling() }
+                if visible {
                     let frame = MixerMeterStore.Frame(
                         strips: Dictionary(uniqueKeysWithValues: StripID.allCases.map { ($0, self.engine.getStripMeter(strip: $0)) }),
                         buses: Dictionary(uniqueKeysWithValues: BusID.allCases.map { ($0, self.engine.getBusMeter(bus: $0)) }))
@@ -817,10 +827,22 @@ public final class AppState: ObservableObject {
                 self.recorderPlayer.updatePlaybackTime()
             }
         }
-        timer.tolerance = 0.1 / meterRefreshRate
+        timer.tolerance = visible ? 0.1 / rate : 0.5 / rate
         RunLoop.main.add(timer, forMode: .common)
         self.meterTimer = timer
+        if meterVisibilityObserver == nil {
+            // A window coming back on screen returns to the full rate at once rather
+            // than on the next slow tick.
+            meterVisibilityObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.meterTimer != nil, !self.isShuttingDown, !self.meterTimerVisible, self.meterWindowVisible() else { return }
+                    self.startMeterPolling()
+                }
+            }
+        }
     }
+    private var meterTimerVisible = true
+    private var meterVisibilityObserver: NSObjectProtocol?
 
     /// True while any of this app's windows (main mixer, mini mixer, recorder)
     /// is at least partly on screen.
