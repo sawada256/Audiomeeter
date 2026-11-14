@@ -129,12 +129,11 @@ struct SpectrumPlot: NSViewRepresentable {
     static func dismantleNSView(_ view: SpectrumLayerView, coordinator: ()) { view.stop() }
 }
 final class SpectrumLayerView: NSView {
-    var frames: SpectrumFrameMailbox
+    var frames: SpectrumFrameMailbox { didSet { if frames !== oldValue { oldValue.setListener(nil); if window != nil { listen() } } } }
     weak var model: SpectrumModel?
     var topDB = 0.0
     var rangeDB = 100.0
     private let curve = CAShapeLayer()
-    private var timer: Timer?
     private var bins = [Float]()
     private var lastUpdate: CFTimeInterval = 0
     init(frames: SpectrumFrameMailbox) {
@@ -151,10 +150,23 @@ final class SpectrumLayerView: NSView {
         super.viewDidMoveToWindow()
         stop()
         guard window != nil else { return }
-        let timer = Timer(timeInterval: 1.0/60, repeats: true) { [weak self] _ in self?.displayNewestFrame() }
-        RunLoop.main.add(timer, forMode: .common); self.timer = timer
+        listen()
     }
-    func stop() { timer?.invalidate(); timer = nil }
+    /// Draws each frame when the analyzer publishes it (at most its own 20-60 fps, and
+    /// only when the curve changed) instead of polling the mailbox at 60 Hz.
+    private func listen() {
+        frames.setListener { [weak self] in DispatchQueue.main.async { self?.displayNewestFrame() } }
+        // A frame published while the window was covered is drawn once it shows again.
+        if occlusionObserver == nil, let window {
+            occlusionObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in self?.displayNewestFrame() }
+        }
+        displayNewestFrame()
+    }
+    private var occlusionObserver: NSObjectProtocol?
+    func stop() {
+        frames.setListener(nil)
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver); self.occlusionObserver = nil }
+    }
     private func path() -> CGPath {
         let result = CGMutablePath()
         for i in bins.indices {

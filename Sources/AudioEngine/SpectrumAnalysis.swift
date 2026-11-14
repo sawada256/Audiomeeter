@@ -81,13 +81,23 @@ final class SpectrumFrameMailbox: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
     private var frame: [Float]?
+    private var listener: (() -> Void)?
     @discardableResult func invalidate() -> Int {
         lock.lock(); defer { lock.unlock() }
         generation += 1; frame = nil; return generation
     }
+    /// Called (on the publishing thread, outside the lock) after each accepted frame,
+    /// so a display can take it then instead of polling the mailbox.
+    func setListener(_ listener: (() -> Void)?) {
+        lock.lock(); self.listener = listener; lock.unlock()
+    }
     func publish(_ values: [Float], generation token: Int) {
-        lock.lock(); defer { lock.unlock() }
-        if token == generation { frame = values }
+        lock.lock()
+        let accepted = token == generation
+        if accepted { frame = values }
+        let notify = accepted ? listener : nil
+        lock.unlock()
+        notify?()
     }
     func take() -> [Float]? {
         lock.lock(); defer { lock.unlock() }
