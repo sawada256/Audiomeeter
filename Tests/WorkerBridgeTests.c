@@ -184,16 +184,22 @@ int main(void) {
     p = open_proxy(512);
     float big[1024], parts[VMW_MAX_PARTS*1024];
     mach_timebase_info_data_t base; mach_timebase_info(&base);
+    // Best of 20 rounds of 100 blocks: on a busy machine a mean mostly measures preemption.
     for (int withParts = 0; withParts < 2; ++withParts) {
-        uint64_t total = 0; const int blocks = 2000;
-        for (int block = 0; block < blocks; ++block) {
-            for (int i = 0; i < 1024; ++i) big[i] = (float)((block + i) % 7) * .1f;
-            uint64_t begin = mach_absolute_time();
-            vmw_process_parts(p, big, big, withParts ? parts : NULL, 512);
-            total += mach_absolute_time() - begin;
-            render(p);
+        double best = 1e9; const int blocks = 100;
+        for (int round = 0; round < 20; ++round) {
+            uint64_t total = 0;
+            for (int block = 0; block < blocks; ++block) {
+                for (int i = 0; i < 1024; ++i) big[i] = (float)((block + i) % 7) * .1f;
+                uint64_t begin = mach_absolute_time();
+                vmw_process_parts(p, big, big, withParts ? parts : NULL, 512);
+                total += mach_absolute_time() - begin;
+                render(p);
+            }
+            double us = (double)total*base.numer/base.denom/1000.0/blocks;
+            if (us < best) best = us;
         }
-        printf("Bridge transport: %.2f us per 512-frame block %s parts\n", (double)total*base.numer/base.denom/1000.0/blocks, withParts ? "with" : "without");
+        printf("Bridge transport: %.2f us per 512-frame block %s parts (best of 20 rounds)\n", best, withParts ? "with" : "without");
     }
     close_proxy(p);
     return 0;
