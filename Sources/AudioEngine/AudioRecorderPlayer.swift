@@ -372,7 +372,11 @@ public final class AudioRecorderPlayer: ObservableObject {
 
     private func publishRecordingError() {
         let status = OSStatus(truncatingIfNeeded: vm_counter_load(recordingErrorCounter))
-        if status != noErr { recordingError = L10n.text("録音の書き込みに失敗しました (OSStatus {0})。", [String(status)]) }
+        guard status != noErr else { return }
+        // Called on every meter tick: an unchanged @Published value would still
+        // notify, re-rendering the recorder at the meter rate until the next recording.
+        let message = L10n.text("録音の書き込みに失敗しました (OSStatus {0})。", [String(status)])
+        if recordingError != message { recordingError = message }
     }
 
     private func recordingWorkerLoop() {
