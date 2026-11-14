@@ -281,18 +281,30 @@ struct DualActionButton: NSViewRepresentable {
         return CGSize(width: width, height: proposal.height ?? 20)
     }
     func updateNSView(_ view: ActionButton, context: Context) {
+        view.left = onLeftClick; view.right = onRightClick
+        // The parent views observe all of AppState, so this runs for every button on
+        // every published change. Restyle only when something it shows changed.
+        let tip = L10n.text("左クリック: ON/OFF、右クリック: 編集")
+        let look = ActionButton.Look(title: title, isActive: isActive, fontSize: fontSize, activeColor: activeColor, soft: inactiveStyle == .soft, tip: tip)
+        guard view.look != look else { return }
+        view.look = look
         view.cell?.lineBreakMode = .byTruncatingTail
-        view.title = title; view.left = onLeftClick; view.right = onRightClick
+        view.title = title
         view.font = .boldSystemFont(ofSize: fontSize)
         let soft = !isActive && inactiveStyle == .soft
         view.attributedTitle = NSAttributedString(string: title, attributes: [.font: view.font!, .foregroundColor: isActive ? NSColor.black : soft ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.42, alpha: 1)])
         view.layer?.backgroundColor = (isActive ? activeColor : soft ? NSColor(white: 0.55, alpha: 1) : NSColor(white: 0.02, alpha: 1)).cgColor
         view.layer?.borderColor = (isActive ? activeColor : soft ? NSColor(white: 0.7, alpha: 1) : NSColor(white: 0.18, alpha: 1)).cgColor
-        view.toolTip = L10n.text("左クリック: ON/OFF、右クリック: 編集")
+        view.toolTip = tip
         view.setAccessibilityLabel(title); view.setAccessibilityValue(isActive ? "ON" : "OFF")
     }
     final class ActionButton: NSButton {
         var left: (() -> Void)?, right: (() -> Void)?
+        /// Everything updateNSView draws from, as last applied.
+        struct Look: Equatable { var title: String; var isActive: Bool; var fontSize: CGFloat; var activeColor: NSColor; var soft: Bool; var tip: String }
+        var look: Look?
+        // System colours resolve against the appearance: restyle on the next update.
+        override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); look = nil }
         init() {
             super.init(frame: .zero); setButtonType(.momentaryPushIn); isBordered = false
             wantsLayer = true; layer?.cornerRadius = 3; layer?.borderWidth = 1
