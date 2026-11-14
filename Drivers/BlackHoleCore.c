@@ -861,6 +861,9 @@ static VMClient gVMClients[VM_TRACKED_CLIENT_COUNT];
 static _Atomic UInt32 gVMLastOutputClient;
 static _Atomic AudioObjectID gVMLastOutputDevice;
 static _Atomic uint64_t gVMOutputCalls;
+// One past the highest slot ever used. Slots are taken first-free, so the live
+// clients sit at the front and the IO path does not have to scan all 2048.
+static _Atomic UInt32 gVMClientSlots;
 static bool VMProperty(AudioObjectID object, const AudioObjectPropertyAddress* address) {
     return address && (object == kObjectID_Device || object == kObjectID_Device2) &&
         (address->mSelector == VM_CLIENT_LIST || address->mSelector == VM_CLIENT_TRIM || address->mSelector == VM_CLIENT_DIAG);
@@ -896,6 +899,7 @@ static OSStatus	BlackHole_AddDeviceClient(AudioServerPlugInDriverRef inDriver, A
             atomic_store(&gVMClients[i].seen, 0);
             atomic_store(&gVMClients[i].client, inClientInfo->mClientID);
             atomic_store(&gVMClients[i].pid, inClientInfo->mProcessID);
+            if (atomic_load(&gVMClientSlots) < (UInt32)i + 1) atomic_store(&gVMClientSlots, (UInt32)i + 1);
             break;
         }
     }
@@ -4716,11 +4720,13 @@ static OSStatus	BlackHole_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
         atomic_store(&gVMLastOutputClient, inClientID);
         atomic_store(&gVMLastOutputDevice, inDeviceObjectID);
         atomic_fetch_add(&gVMOutputCalls, 1);
-        for (int i=0; i<VM_TRACKED_CLIENT_COUNT; ++i) {
+        const UInt32 slots = atomic_load_explicit(&gVMClientSlots, memory_order_acquire);
+        for (UInt32 i=0; i<slots && i<VM_TRACKED_CLIENT_COUNT; ++i) {
             if (atomic_load_explicit(&gVMClients[i].pid, memory_order_acquire) > 0 && atomic_load_explicit(&gVMClients[i].client, memory_order_relaxed) == inClientID && atomic_load_explicit(&gVMClients[i].device, memory_order_relaxed) == inDeviceObjectID) {
                 float gain = atomic_load_explicit(&gVMClients[i].gain, memory_order_relaxed);
                 atomic_store_explicit(&gVMClients[i].seen, mach_absolute_time(), memory_order_relaxed);
-                vDSP_vsmul(ioMainBuffer, 1, &gain, ioMainBuffer, 1, inIOBufferFrameSize*kNumber_Of_Channels);
+                // Unity is the common case (no trim set); x * 1.0f == x bit for bit.
+                if (gain != 1.0f) vDSP_vsmul(ioMainBuffer, 1, &gain, ioMainBuffer, 1, inIOBufferFrameSize*kNumber_Of_Channels);
                 break;
             }
         }
