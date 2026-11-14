@@ -74,7 +74,7 @@ struct MiniMixerView: View {
                             HStack(spacing: 6) {
                                 Text(item.name).font(.system(size: 10)).lineLimit(1).frame(width: 100, alignment: .leading)
                                 MiniGainSlider(value: appGain(strip: strip, item: item), range: 0...2, neutral: 1, scrollStep: 0.05, reverseTrackpad: preferences.reverseTrackpadScroll ?? true, reverseMouse: preferences.reverseMouseScroll ?? true, label: L10n.text("{0} トリム", [String(describing: item.name)])).frame(height: 28)
-                                Text("\(Int(item.volume * 100))%").font(.system(size: 9, design: .monospaced)).frame(width: 35)
+                                Text("\(Int(item.volume.isFinite ? item.volume * 100 : 0))%").font(.system(size: 9, design: .monospaced)).frame(width: 35)
                             }.frame(height: 28)
                         }
                         }.frame(height: min(168, CGFloat(items.count * 36))) }

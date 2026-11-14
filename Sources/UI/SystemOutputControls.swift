@@ -46,7 +46,8 @@ struct DeviceVolumeBar: View {
     let bus: BusID
     var body: some View {
         if bus.isPhysical, let state = appState.busDeviceVolumes[bus] {
-            if let volume = state.volume {
+            // A driver may report anything; Int(_:) traps on NaN and infinity.
+            if let volume = state.volume.map({ $0.isFinite ? $0 : 0 }) {
                 HStack(spacing: 2) {
                     Button { appState.toggleBusDeviceMute(bus) } label: {
                         Image(systemName: state.muted == true ? "speaker.slash.fill" : volume < 0.01 ? "speaker.fill" : "speaker.wave.1.fill")
