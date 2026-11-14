@@ -1067,14 +1067,14 @@ extension AppState {
     }
 
     /// Replaces a slot's worker with a fresh one (same settings and state) while audio runs.
-    func restartInsert(target: InsertTarget, id: UUID, showEditor: Bool = false) {
+    func restartInsert(target: InsertTarget, id: UUID, showEditor: Bool = false, editorRecoveries: Int = 0) {
         guard let old = hostedInsert(target, id) else { return }
         old.refresh()
         do {
             let replacement = try HostedInsert(config: old.config, rate: engine.engineSampleRate, block: engine.bufferSize)
             engine.replaceInsert(old, with: replacement)
             pluginRestartCounts[id, default: 0] += 1
-            if showEditor { replacement.showEditor() }
+            if showEditor { replacement.showEditor(recoveries: editorRecoveries) }
         } catch { insertStatus[id] = error.localizedDescription }
         updateInsertLatency()
     }
@@ -1167,12 +1167,15 @@ extension AppState {
     }
     private func refreshPlugins() {
         var changed = false
-        var restarts: [(InsertTarget, UUID, Bool)] = []
+        var restarts: [(InsertTarget, UUID, Bool, Int)] = []
         let now = Date()
         for target in InsertTarget.all {
             for slot in engine.inserts[target] ?? [] {
                 let id = slot.config.id
-                if slot.needsEditorRecovery { restarts.append((target, id, true)); continue }
+                // The replacement inherits the spent recovery, so an editor that never
+                // opens (blocked message thread, modal dialog) restarts the worker once
+                // per open request instead of every five seconds forever.
+                if slot.needsEditorRecovery { restarts.append((target, id, true, slot.editorRecoveryCount + 1)); continue }
                 slot.refresh()
                 // Automatic recovery for crashed or late workers: wait 2 s, at most 3 times per minute.
                 let code = slot.faultCode
@@ -1183,7 +1186,7 @@ extension AppState {
                     let recent: (start: Date, count: Int) = now.timeIntervalSince(window.start) < 60 ? window : (start: now, count: 0)
                     if now.timeIntervalSince(since) >= 2 && recent.count < 3 {
                         pluginRestartWindow[id] = (recent.start, recent.count + 1); pluginFaultSince[id] = nil
-                        restarts.append((target, id, false))
+                        restarts.append((target, id, false, 0))
                     }
                 } else if code == 0 { pluginFaultSince[id] = nil }
                 if insertStatus[id] != slot.status { insertStatus[id] = slot.status }
@@ -1196,7 +1199,7 @@ extension AppState {
                 }
             }
         }
-        for (target, id, editor) in restarts { restartInsert(target: target, id: id, showEditor: editor) }
+        for (target, id, editor, recoveries) in restarts { restartInsert(target: target, id: id, showEditor: editor, editorRecoveries: recoveries) }
         updateInsertLatency()
         if changed { saveSettings() }
     }

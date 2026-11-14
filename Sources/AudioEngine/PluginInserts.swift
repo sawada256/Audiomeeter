@@ -146,7 +146,8 @@ final class HostedInsert {
         guard let handle, vmw_ready(handle) == 1, let editorRequested else { return false }
         return editorRecoveries < 1 && vmw_editor_ack(handle) < editorToken && Date().timeIntervalSince(editorRequested) > 5
     }
-    func recoverEditor() { editorRecoveries += 1; retry(); requestEditor() }
+    /// Editor recoveries already spent on this open request (carried to the replacement).
+    var editorRecoveryCount: Int { editorRecoveries }
     private func requestEditor() {
         if let handle { editorToken = vmw_editor(handle); editorRequested = Date() }
     }
@@ -320,7 +321,9 @@ final class HostedInsert {
         if partsWanted { vmw_process_parts(handle, buffer, sideBuffer, partBuffer, Int32(frames)) }
         else { vmw_process(handle, buffer, sideBuffer, Int32(frames)) }
     }
-    func showEditor() { editorRecoveries = 0; requestEditor() }
+    /// `recoveries` > 0 when this worker replaces one whose editor never acknowledged
+    /// the request; a user's own open passes 0 and may be recovered once again.
+    func showEditor(recoveries: Int = 0) { editorRecoveries = recoveries; requestEditor() }
     /// Asks the plugin to clear its internal buffers before its next block (stream restart).
     func requestPluginReset() { if let handle { vmw_plugin_reset(handle) } }
     /// After a stream restart, missed deadlines for `seconds` do not fault the worker (IO stopped).

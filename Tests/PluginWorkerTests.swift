@@ -146,6 +146,20 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         let after = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path))?.filter { $0.hasPrefix("audiomeeter-worker-") }.count ?? 0
         precondition(after <= workers, "A failed launch must remove its worker directory")
         fflush(stdout); print("Failed launch throws cleanly and leaves no worker directory")
+        // An editor that never acknowledges (blocked message thread) earns one recovery per
+        // open request; a replacement that already spent it must not ask for another.
+        let gainPath = root+"VMTestGain_artefacts/Release/VST3/Audiomeeter Test Gain.vst3"
+        let fresh = try HostedInsert(config: InsertConfig(path: gainPath, name: "Gain", position: .pre), rate: 48000, block: 512)
+        let recovered = try HostedInsert(config: InsertConfig(path: gainPath, name: "Gain", position: .pre), rate: 48000, block: 512)
+        for slot in [fresh, recovered] {
+            for _ in 0..<750 { slot.refresh(); if slot.isLoaded { break }; usleep(20000) }
+            precondition(slot.isLoaded); kill(slot.workerProcessID!, SIGSTOP)
+        }
+        fresh.showEditor(); recovered.showEditor(recoveries: 1)
+        usleep(5_300_000)
+        precondition(fresh.needsEditorRecovery && !recovered.needsEditorRecovery, "Editor recovery must happen once per open request")
+        for slot in [fresh, recovered] { kill(slot.workerProcessID!, SIGCONT); slot.shutdown() }
+        fflush(stdout); print("Unacknowledged editor is recovered once per request, not in a loop")
         // Quit releases each worker's IPC; leftovers of a dead Audiomeeter are swept at launch.
         func workerDirectories() -> Set<String> { Set(((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("audiomeeter-worker-") }) }
         let beforeQuit = workerDirectories()
