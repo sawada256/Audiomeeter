@@ -155,7 +155,10 @@ final class HostedInsert {
         self.config = config
         sideBuffer.initialize(repeating: 0, count: 8192)
         partBuffer.initialize(repeating: 0, count: Int(VMW_MAX_PARTS) * 8192)
-        do { try launch(rate: rate, block: block) } catch { dispose(); sideBuffer.deallocate(); partBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter); throw error }
+        // Every stored property is initialized by now, so a throw releases `self` and
+        // runs deinit, which disposes the IPC and frees the buffers and counters.
+        // Freeing them here as well was a double free on every failed launch.
+        try launch(rate: rate, block: block)
         updateControls()
     }
     deinit { dispose(); sideBuffer.deallocate(); partBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter) }

@@ -136,5 +136,15 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         side.refresh();precondition(!side.status.isEmpty)
         precondition(abs(b[0] - 0.3)<0.0001)
         fflush(stdout); print("Hung process automatically quarantined with dry fallback; parent never waits")
+        // A launch that fails (here: a block the IPC cannot carry) must throw without
+        // freeing the slot's buffers twice (deinit also runs for a throwing init).
+        let workers = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path))?.filter { $0.hasPrefix("audiomeeter-worker-") }.count ?? 0
+        for _ in 0..<8 {
+            do { _ = try HostedInsert(config: InsertConfig(path: root+"VMTestGain_artefacts/Release/VST3/Audiomeeter Test Gain.vst3", name: "Gain", position: .pre), rate: 48000, block: 8192); preconditionFailure("8192-frame block must be refused") }
+            catch {}
+        }
+        let after = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path))?.filter { $0.hasPrefix("audiomeeter-worker-") }.count ?? 0
+        precondition(after <= workers, "A failed launch must remove its worker directory")
+        fflush(stdout); print("Failed launch throws cleanly and leaves no worker directory")
     }
 }
