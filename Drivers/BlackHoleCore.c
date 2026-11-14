@@ -924,8 +924,11 @@ static OSStatus	BlackHole_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver
     pthread_mutex_lock(&gPlugIn_StateMutex);
     for (int i=0; i<VM_TRACKED_CLIENT_COUNT; ++i) {
         if (atomic_load(&gVMClients[i].pid) != 0 && atomic_load(&gVMClients[i].client) == inClientInfo->mClientID && atomic_load(&gVMClients[i].device) == inDeviceObjectID) {
-            atomic_store(&gVMClients[i].client, 0);
+            // Invalidate the pid first: the IO thread treats pid > 0 as "slot live", and
+            // clearing the client ID before it briefly made the slot look like a live
+            // client ID 0 (a real HAL client ID) carrying the departing client's trim.
             atomic_store(&gVMClients[i].pid, 0);
+            atomic_store(&gVMClients[i].client, 0);
             atomic_store(&gVMClients[i].seen, 0);
         }
     }
