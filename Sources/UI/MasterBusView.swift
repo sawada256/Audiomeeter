@@ -187,7 +187,22 @@ private struct LiveLimiterButton: View {
     let toggle: () -> Void
     let edit: () -> Void
     var body: some View {
-        let reducing = enabled && (meters.frame.buses[bus]?.limiterReductionDB ?? 0) > 0.001
+        // Every meter frame lands here. Only the two flags below matter to the button,
+        // so the button itself (an AppKit view that is restyled on each update) is
+        // rebuilt when one of them changes, not 30 times a second per bus.
+        LimiterBlinkButton(reducing: enabled && (meters.frame.buses[bus]?.limiterReductionDB ?? 0) > 0.001,
+                           enabled: enabled, toggle: toggle, edit: edit).equatable()
+    }
+}
+
+private struct LimiterBlinkButton: View, Equatable {
+    let reducing: Bool
+    let enabled: Bool
+    // Not compared: both read the bus through AppState when they run.
+    let toggle: () -> Void
+    let edit: () -> Void
+    static func == (a: Self, b: Self) -> Bool { a.reducing == b.reducing && a.enabled == b.enabled }
+    var body: some View {
         TimelineView(.animation(minimumInterval: 0.12, paused: !reducing)) { time in
             let red = reducing && Int(time.date.timeIntervalSince1970 / 0.12) % 2 == 0
             DualActionButton(title: "LIMIT", isActive: enabled, onLeftClick: toggle, onRightClick: edit,
