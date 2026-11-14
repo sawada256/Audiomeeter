@@ -276,14 +276,7 @@ public final class AudioDeviceManager {
         )
         var inSize: UInt32 = 0
         if AudioObjectGetPropertyDataSize(id, &inScope, 0, nil, &inSize) == noErr && inSize > 0 {
-            let bufferList = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: Int(inSize))
-            if AudioObjectGetPropertyData(id, &inScope, 0, nil, &inSize, bufferList) == noErr {
-                let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
-                for buf in buffers {
-                    inChannels += Int(buf.mNumberChannels)
-                }
-            }
-            bufferList.deallocate()
+            inChannels = Self.channelCount(id, &inScope, size: inSize)
         }
 
         // Query Output Channels
@@ -295,14 +288,7 @@ public final class AudioDeviceManager {
         )
         var outSize: UInt32 = 0
         if AudioObjectGetPropertyDataSize(id, &outScope, 0, nil, &outSize) == noErr && outSize > 0 {
-            let bufferList = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: Int(outSize))
-            if AudioObjectGetPropertyData(id, &outScope, 0, nil, &outSize, bufferList) == noErr {
-                let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
-                for buf in buffers {
-                    outChannels += Int(buf.mNumberChannels)
-                }
-            }
-            bufferList.deallocate()
+            outChannels = Self.channelCount(id, &outScope, size: outSize)
         }
 
         let sampleRate = getDeviceSampleRate(id: id)
@@ -317,6 +303,17 @@ public final class AudioDeviceManager {
             isDefaultInput: id == defaultIn,
             isDefaultOutput: id == defaultOut
         )
+    }
+
+    /// Channels in a stream configuration of `size` bytes. The buffer is `size` bytes:
+    /// allocating `size` AudioBufferLists (24 bytes each) over-allocated 24-fold.
+    private static func channelCount(_ id: AudioObjectID, _ address: inout AudioObjectPropertyAddress, size: UInt32) -> Int {
+        var size = size
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: max(Int(size), MemoryLayout<AudioBufferList>.size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        let bufferList = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, bufferList) == noErr else { return 0 }
+        return UnsafeMutableAudioBufferListPointer(bufferList).reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
     private func updateDeviceListeners() {
