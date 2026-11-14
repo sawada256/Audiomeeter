@@ -49,6 +49,10 @@ class PluginWorker final : public JUCEApplication, private Timer {
     int snapshots=0;
     double rate=48000;
     bool editorWasVisible=false;
+    // Timer ticks the editor has been hidden. It is freed only after a few, so a window
+    // hidden while the plugin is still handling the close is not deleted under it.
+    static constexpr int editorReleaseTicks=3;
+    int editorHiddenTicks=0;
     // Plugin DSP runs against the mixer's block deadline, so schedule it like an
     // audio IO thread. The kernel demotes it if it exceeds the declared budget.
     static void makeRealtime(double sampleRate,uint32_t quantum) {
@@ -187,8 +191,11 @@ public:
             snapshots=0;saveState();snapshotSeen=snapshot;
             __atomic_store_n(&shared->snapshotAck,snapshot,__ATOMIC_RELEASE);
         }
-        // After the closing snapshot above: free the hidden editor so its UI stops running.
-        if(!visible) vm_juce_release_hidden_editor(plugin);
+        // After the closing snapshot above: free the hidden editor so its UI stops running,
+        // once it stayed hidden for a few ticks (and not inside a nested modal loop).
+        if(visible) editorHiddenTicks=0;
+        else if(editorHiddenTicks<editorReleaseTicks) ++editorHiddenTicks;
+        else vm_juce_release_hidden_editor(plugin);
         editorWasVisible=visible;
     }
     void shutdown() override {

@@ -4,6 +4,7 @@
 using namespace juce;
 extern "C" void vm_configure_editor_clicks(void*,void*);
 extern "C" void vm_release_editor_commands(void*);
+extern "C" int vm_main_loop_nested(void);
 namespace {
 constexpr int capacity = 4096;
 struct EditorContent final : Component, private ComponentListener {
@@ -314,9 +315,18 @@ int vm_juce_side_channels(void* p) {
     return instance.getTotalNumInputChannels()-instance.getMainBusNumInputChannels();
 }
 int vm_juce_latency(void* p) { return static_cast<Plugin*>(p)->instance->getLatencySamples(); }
+// The worker's timer runs in the common run loop modes, so it also fires inside a nested
+// loop (a plugin's modal alert or file dialog, a menu). Deleting the editor there can
+// free the plugin's view while its code is still on the stack; keep it until the loop ends.
+static bool editorDeletionDeferred() {
+    if (auto* modal = ModalComponentManager::getInstanceWithoutCreating())
+        if (modal->getNumModalComponents() > 0) return true;
+    return vm_main_loop_nested() != 0;
+}
 void vm_juce_editor(void* p) {
     auto& plugin = *static_cast<Plugin*>(p);
-    if (plugin.editor && !plugin.editor->isVisible()) plugin.editor.reset();
+    // Inside a nested loop a hidden editor is shown again instead of being rebuilt.
+    if (plugin.editor && !plugin.editor->isVisible() && !editorDeletionDeferred()) plugin.editor.reset();
     if (!plugin.editor) {
         auto* editor = plugin.instance->createEditorIfNeeded();
         if (!editor) editor = new GenericAudioProcessorEditor(*plugin.instance);
@@ -327,12 +337,12 @@ void vm_juce_editor(void* p) {
 }
 // A hidden editor is only a hidden window: the plugin's view stays attached and keeps its
 // meters, timers and GPU drawing running. Destroy it once hidden, as a DAW does when a
-// plugin window is closed; reopening already built a new editor. Message thread only, and
-// never from inside the window's own callbacks.
+// plugin window is closed; reopening already built a new editor. Message thread only,
+// never from inside the window's own callbacks, and never inside a nested loop.
 void vm_juce_release_hidden_editor(void* p) {
     if (!p) return;
     auto& plugin = *static_cast<Plugin*>(p);
-    if (plugin.editor && !plugin.editor->isVisible()) plugin.editor.reset();
+    if (plugin.editor && !plugin.editor->isVisible() && !editorDeletionDeferred()) plugin.editor.reset();
 }
 void vm_juce_hide_editor(void* p) { if(p) { auto& plugin=*static_cast<Plugin*>(p);if(plugin.editor)plugin.editor->setVisible(false); } }
 int vm_juce_editor_visible(void* p) { auto& plugin=*static_cast<Plugin*>(p);return plugin.editor && plugin.editor->isVisible(); }

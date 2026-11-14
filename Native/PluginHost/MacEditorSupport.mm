@@ -45,6 +45,19 @@ extern "C" void vm_configure_editor_clicks(void* nativeView,void* plugin) {
     [window makeKeyAndOrderFront:nil];
 }
 
+// True while the main thread runs a nested AppKit loop: a modal session (a plugin's own
+// NSAlert -runModal, an open or save panel), a sheet on one of the worker's windows, or a
+// menu or mouse-tracking loop. The plugin's code may then be on the stack below the loop,
+// so its editor must not be deleted from a timer that fires inside it.
+extern "C" int vm_main_loop_nested(void) {
+    if (NSApp.modalWindow != nil) return 1;
+    for (NSWindow* window in NSApp.windows) if (window.attachedSheet != nil) return 1;
+    CFRunLoopMode mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
+    const bool nested = mode != nullptr && !CFEqual(mode, kCFRunLoopDefaultMode);
+    if (mode) CFRelease(mode);
+    return nested ? 1 : 0;
+}
+
 extern "C" void vm_return_focus_to_parent(int pid) {
     {
         NSRunningApplication* parent=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
