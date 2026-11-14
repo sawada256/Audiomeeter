@@ -68,7 +68,8 @@ struct Plugin {
         // Sized for the largest latency the transport accepts, not the latency at load:
         // restoring state (after construction) or a runtime change can raise it, and the
         // bypassed signal would then be clamped short of the latency the host compensates.
-        dry.setSize(2, VMW_MAX_LATENCY + capacity + 1); dry.clear();
+        // Only plugins without a bypass parameter use it; the rest bypass themselves.
+        if (bypass == nullptr) { dry.setSize(2, VMW_MAX_LATENCY + capacity + 1); dry.clear(); }
         instance->addListener(&touch);
     }
     ~Plugin() { instance->removeListener(&touch); vm_release_editor_commands(this); editor.reset(); instance->releaseResources(); }
@@ -222,25 +223,28 @@ void vm_juce_process(void* p,float* audio,int frames) { vm_juce_process_side(p,a
 void vm_juce_process_ex(void* p,float* audio,const float* side,int frames,const uint32_t* midi,int midiCount,int softBypass,float* parts,int maxParts) {
     if (frames <= 0 || frames > capacity) return;
     auto& plugin = *static_cast<Plugin*>(p);
-    const int dryFrames = plugin.dry.getNumSamples();
-    const int delay = jlimit(0, dryFrames - frames - 1, plugin.instance->getLatencySamples());
-    // Always record the input, so switching to bypass outputs a continuous delayed signal.
-    for (int i = 0; i < frames; ++i) {
-        const int at = (plugin.dryPosition + i) % dryFrames;
-        plugin.dry.setSample(0, at, audio[i*2]); plugin.dry.setSample(1, at, audio[i*2+1]);
-    }
     const bool bypassed = softBypass != 0;
-    if (plugin.bypass != nullptr && bypassed != plugin.bypassOn) { plugin.bypass->setValue(bypassed ? 1.0f : 0.0f); plugin.bypassOn = bypassed; }
-    if (bypassed && plugin.bypass == nullptr) {
+    if (plugin.bypass != nullptr) {
+        if (bypassed != plugin.bypassOn) { plugin.bypass->setValue(bypassed ? 1.0f : 0.0f); plugin.bypassOn = bypassed; }
+    } else {
+        const int dryFrames = plugin.dry.getNumSamples();
+        const int delay = jlimit(0, dryFrames - frames - 1, plugin.instance->getLatencySamples());
+        // Always record the input, so switching to bypass outputs a continuous delayed signal.
         for (int i = 0; i < frames; ++i) {
-            const int at = (plugin.dryPosition + i - delay + dryFrames) % dryFrames;
-            audio[i*2] = plugin.dry.getSample(0, at); audio[i*2+1] = plugin.dry.getSample(1, at);
+            const int at = (plugin.dryPosition + i) % dryFrames;
+            plugin.dry.setSample(0, at, audio[i*2]); plugin.dry.setSample(1, at, audio[i*2+1]);
+        }
+        if (bypassed) {
+            for (int i = 0; i < frames; ++i) {
+                const int at = (plugin.dryPosition + i - delay + dryFrames) % dryFrames;
+                audio[i*2] = plugin.dry.getSample(0, at); audio[i*2+1] = plugin.dry.getSample(1, at);
+            }
+            plugin.dryPosition = (plugin.dryPosition + frames) % dryFrames;
+            if (parts && maxParts > 0) std::memset(parts, 0, (size_t)maxParts*(size_t)frames*2*sizeof(float));
+            return;
         }
         plugin.dryPosition = (plugin.dryPosition + frames) % dryFrames;
-        if (parts && maxParts > 0) std::memset(parts, 0, (size_t)maxParts*(size_t)frames*2*sizeof(float));
-        return;
     }
-    plugin.dryPosition = (plugin.dryPosition + frames) % dryFrames;
     const ScopedLock lock(plugin.instance->getCallbackLock());
     auto& block = vm_fill_block(plugin, audio, side, frames);
     plugin.midi.clear();
