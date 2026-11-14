@@ -39,6 +39,10 @@ clang -O2 -Wno-format-extra-args -framework CoreAudio -framework CoreFoundation 
 .build/audio-tests/driver-duplex
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Tests/PluginWorkerTests.swift -o .build/audio-tests/plugin-worker
 .build/audio-tests/plugin-worker
+clang -O2 -I Native/Realtime/include Tests/WorkerBridgeTests.c -o .build/audio-tests/worker-bridge
+.build/audio-tests/worker-bridge
+clang -O1 -I Native/Realtime/include Native/Realtime/PluginWorkerBridge.c Tests/PluginWorkerLifecycleTests.c -o .build/audio-tests/plugin-worker-lifecycle
+.build/audio-tests/plugin-worker-lifecycle "$TASK_ROOT/.build/plugin-host"
 
 ENGINE_TEST_SOURCES=(Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/RingBuffer.swift Sources/AudioEngine/Resampler.swift Sources/AudioEngine/AudioBufferIO.swift Sources/AudioEngine/AudioDeviceManager.swift Sources/AudioEngine/AudioDeviceIO.swift Sources/AudioEngine/DSPProcessor.swift Sources/AudioEngine/InputPadDSP.swift Sources/AudioEngine/AudioRecorderPlayer.swift Sources/AudioEngine/PlaybackStreamer.swift Sources/AudioEngine/DAWDuplexTransport.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Sources/AudioEngine/SidechainRouting.swift Sources/AudioEngine/AudiomeeterEngine.swift Sources/AudioEngine/SpectrumAnalysis.swift Sources/AudioEngine/EngineDiagnostics.swift)
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE_TEST_SOURCES[@]}" Tests/MixerLatencyTests.swift -o .build/audio-tests/mixer-latency
@@ -67,4 +71,14 @@ if [ "${VM_TEST_DUPLEX_HAL:-0}" = 1 ]; then
     fi
     .build/audio-tests/hal-duplex
     .build/audio-tests/hal-duplex AudiomeeterAUX_UID
+fi
+
+# Opt-in soak of real installed VST3 plugins through the production worker path, e.g.
+#   VM_TEST_INSTALLED_PLUGINS="$HOME/Library/Audio/Plug-Ins/VST3/StemSep RT.vst3:..." Tests/run_audio_tests.sh
+# Copy bundles elsewhere first if they may be reinstalled meanwhile. Plugins that open
+# audio devices (VSTAudioOut) touch the real system and are not suitable.
+if [ -n "${VM_TEST_INSTALLED_PLUGINS:-}" ]; then
+    swiftc -O Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Tests/InstalledPluginSoakTests.swift -o .build/audio-tests/installed-plugin-soak
+    IFS=: read -r -a VM_SOAK_PLUGINS <<< "$VM_TEST_INSTALLED_PLUGINS"
+    .build/audio-tests/installed-plugin-soak "${VM_SOAK_PLUGINS[@]}"
 fi

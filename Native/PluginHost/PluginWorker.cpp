@@ -5,6 +5,7 @@
 #include <semaphore.h>
 #include <unistd.h>
 #include <atomic>
+#include <cerrno>
 #include <sys/event.h>
 #include <pthread.h>
 #include <mach/mach.h>
@@ -18,6 +19,7 @@ void vm_juce_destroy(void*);
 void vm_juce_process_side(void*,float*,const float*,int);
 void vm_juce_editor(void*);
 void vm_juce_hide_editor(void*);
+void vm_juce_release_hidden_editor(void*);
 void vm_return_focus_to_parent(int);
 const char* vm_juce_name(void*);
 const char* vm_juce_state(void*);
@@ -71,14 +73,24 @@ public:
         metadata=File(config["metadata"].toString());
         parameterList=metadata.getSiblingFile("parameters.json");
         const int parent=(int)config["parentPID"];
-        std::thread([parent] {
+        // Exit with the app. A parent that is already gone when the watch is registered
+        // (ESRCH) or that we were reparented away from must also end the worker, and an
+        // interrupted wait must not drop the watch: either left an orphan worker behind.
+        if(parent>0) std::thread([parent] {
             int queue=kqueue(); struct kevent event;
             EV_SET(&event,parent,EVFILT_PROC,EV_ADD|EV_ENABLE,NOTE_EXIT,0,nullptr);
-            if(queue>=0 && kevent(queue,&event,1,nullptr,0,nullptr)==0) {
-                if(getppid()!=parent) _exit(0);
-                if(kevent(queue,nullptr,0,&event,1,nullptr)>0) _exit(0);
+            if(queue<0) { if(getppid()!=parent) _exit(0); return; }
+            if(kevent(queue,&event,1,nullptr,0,nullptr)!=0) {
+                if(errno==ESRCH || getppid()!=parent) _exit(0);
+                close(queue); return;
             }
-            if(queue>=0)close(queue);
+            if(getppid()!=parent) _exit(0);
+            for(;;) {
+                const int fired=kevent(queue,nullptr,0,&event,1,nullptr);
+                if(fired>0) _exit(0);
+                if(fired<0 && errno!=EINTR) break;
+            }
+            close(queue);
         }).detach();
         fd=open(config["shared"].toString().toRawUTF8(),O_RDWR);
         if(fd<0) { quit();return; }
@@ -153,11 +165,17 @@ public:
             __atomic_store_n(&next->state,3,__ATOMIC_RELEASE);
         }
     }
+    // Last metadata written. While the editor is open the state is captured every 2 s;
+    // rewriting an unchanged file cost a disk write here and a re-read and re-parse of
+    // the whole (possibly large) state in the app, which reacts to the file's stamp.
+    String savedMetadata;
     void saveState() {
         auto* result=new DynamicObject();
         result->setProperty("name",String::fromUTF8(vm_juce_name(plugin)));
         result->setProperty("state",String::fromUTF8(vm_juce_state(plugin)));
-        metadata.replaceWithText(JSON::toString(var(result)));
+        auto text=JSON::toString(var(result));
+        if(text==savedMetadata && metadata.existsAsFile()) return;
+        if(metadata.replaceWithText(text)) savedMetadata=std::move(text);
     }
     void timerCallback() override {
         auto editor=__atomic_load_n(&shared->editorCommand,__ATOMIC_ACQUIRE);
@@ -169,6 +187,8 @@ public:
             snapshots=0;saveState();snapshotSeen=snapshot;
             __atomic_store_n(&shared->snapshotAck,snapshot,__ATOMIC_RELEASE);
         }
+        // After the closing snapshot above: free the hidden editor so its UI stops running.
+        if(!visible) vm_juce_release_hidden_editor(plugin);
         editorWasVisible=visible;
     }
     void shutdown() override {

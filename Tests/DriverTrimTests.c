@@ -63,6 +63,16 @@ int main(void) {
     assert(BlackHole_GetPropertyData(gAudioServerPlugInDriverRef, kObjectID_Device, 1001, &address, 0, NULL, size, &size, &payload) == 0);
     memcpy(&first, CFDataGetBytePtr(payload), sizeof(first));
     assert(first.pid == 9001 && first.gain == 0.25f); CFRelease(payload);
-    puts("Driver trim tests passed: client ID zero, pre-mix gain, active list, invalid gain, disconnect");
+    // Untrimmed client (unity) and a client the driver does not track: output untouched.
+    AudioServerPlugInClientInfo plain = {0}; plain.mClientID = 1001; plain.mProcessID = 9002;
+    assert(BlackHole_AddDeviceClient(gAudioServerPlugInDriverRef, kObjectID_Device, &plain) == 0);
+    for (UInt32 id = 1001; id <= 5000; id += 3999) {
+        Float32 untouched[8] = {0.8f, -0.0f, 1e-40f, -0.4f, 0.2f, -0.2f, 0.1f, -0.1f}, copy[8];
+        memcpy(copy, untouched, sizeof(copy));
+        assert(BlackHole_DoIOOperation(gAudioServerPlugInDriverRef, kObjectID_Device, kObjectID_Stream_Output, id, kAudioServerPlugInIOOperationProcessOutput, 4, &cycle, untouched, NULL) == 0);
+        assert(!memcmp(untouched, copy, sizeof(copy)));
+    }
+    assert(atomic_load(&gVMClientSlots) >= 102 && atomic_load(&gVMClientSlots) < VM_TRACKED_CLIENT_COUNT);
+    puts("Driver trim tests passed: client ID zero, pre-mix gain, active list, invalid gain, disconnect, unity passthrough");
     return 0;
 }

@@ -87,19 +87,31 @@ void vmw_resync(void* handle) {
     if(intrinsic>VMW_MAX_LATENCY)intrinsic=VMW_MAX_LATENCY;
     vmw_restart(p,(uint64_t)p->quantum+intrinsic);
 }
+// Copies `count` samples, replacing NaN/Inf with silence. Vectorises.
+static inline void vmw_copy_finite(float* restrict target,const float* restrict source,size_t count) {
+    for(size_t i=0;i<count;++i) { float value=source[i]; target[i]=isfinite(value)?value:0; }
+}
 // Nonblocking RT transport. Late/crashed workers produce a latency-matched dry signal.
 // `parts`, when given, receives the plugin's para-out buses for this block:
 // `VMW_MAX_PARTS` stereo blocks of `frames`, one after another. They are silent
 // whenever the dry path is in use (late worker, fault, not ready), because a
 // part has no dry equivalent to fall back to.
+//
+// Works in runs of frames that stay inside one quantum and do not wrap the dry ring, so
+// the per-frame work is plain copies. Within a run the delayed dry samples are read
+// before the run's input is stored: that matches frame-by-frame order exactly because
+// the delay (quantum + plugin latency) is at least the run length, and runs are also
+// kept no longer than `dryCapacity - delay`, so a read never lands on a slot this run
+// is about to overwrite.
 void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,int frames) {
     VMWorkerProxy* p=handle;
     if(!p||frames<=0) { if(parts&&frames>0) memset(parts,0,(size_t)VMW_MAX_PARTS*(size_t)frames*2*sizeof(float)); return; }
     const uint64_t dryCapacity=VMW_MAX_LATENCY+VMW_FRAMES+1;
     uint32_t intrinsic=__atomic_load_n(&p->shared->latency,__ATOMIC_ACQUIRE);
     if(intrinsic>VMW_MAX_LATENCY) { vmw_set_fault(p,4);intrinsic=VMW_MAX_LATENCY; }
-    uint64_t delay=p->quantum+intrinsic;
-    for(int frame=0;frame<frames;++frame) {
+    const uint64_t delay=p->quantum+intrinsic;
+    int frame=0;
+    while(frame<frames) {
         if(p->offset==0) {
             p->wet=0;
             if(p->dryPosition>=p->quantum) {
@@ -116,28 +128,33 @@ void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,
                 if(p->grace) --p->grace;
             }
         }
-        uint32_t o=p->offset*2;
-        uint64_t write=(p->dryPosition%dryCapacity)*2;
-        uint64_t read=((p->dryPosition+dryCapacity-delay)%dryCapacity)*2;
-        for(int channel=0;channel<2;++channel) {
-            float value=audio[frame*2+channel];
-            p->input[o+channel]=isfinite(value)?value:0;
-            p->side[o+channel]=side?side[frame*2+channel]:0;
-            p->dry[write+channel]=p->input[o+channel];
-            float result=p->wet?p->output[o+channel]:p->dry[read+channel];
-            audio[frame*2+channel]=isfinite(result)?result:0;
-            if(parts) {
-                for(int part=0;part<VMW_MAX_PARTS;++part) {
-                    // Stride is the quantum, not VMW_FRAMES: that is how the worker packs
-                    // the packet, and reading it as if the blocks were full-size
-                    // put every part after the first in the wrong place.
-                    float value=p->wet?p->partOutput[(size_t)part*p->quantum*2+o+channel]:0;
-                    parts[((size_t)part*(size_t)frames+(size_t)frame)*2+channel]=isfinite(value)?value:0;
-                }
+        const uint64_t writeAt=p->dryPosition%dryCapacity;
+        const uint64_t readAt=(p->dryPosition+dryCapacity-delay)%dryCapacity;
+        uint64_t run=(uint64_t)(frames-frame);
+        if(run>p->quantum-p->offset) run=p->quantum-p->offset;
+        if(run>dryCapacity-writeAt) run=dryCapacity-writeAt;
+        if(run>dryCapacity-readAt) run=dryCapacity-readAt;
+        if(run>dryCapacity-delay) run=dryCapacity-delay;
+        const size_t samples=(size_t)run*2, o=(size_t)p->offset*2;
+        float* chunk=audio+(size_t)frame*2;
+        vmw_copy_finite(p->input+o,chunk,samples);
+        // Sanitised like the main input: a NaN would poison the plugin's filters for good.
+        if(side) vmw_copy_finite(p->side+o,side+(size_t)frame*2,samples);
+        else memset(p->side+o,0,samples*sizeof(float));
+        vmw_copy_finite(chunk,p->wet?p->output+o:p->dry+readAt*2,samples);
+        memcpy(p->dry+writeAt*2,p->input+o,samples*sizeof(float));
+        if(parts) {
+            for(int part=0;part<VMW_MAX_PARTS;++part) {
+                float* target=parts+((size_t)part*(size_t)frames+(size_t)frame)*2;
+                // Stride is the quantum, not VMW_FRAMES: that is how the worker packs
+                // the packet, and reading it as if the blocks were full-size
+                // put every part after the first in the wrong place.
+                if(p->wet) vmw_copy_finite(target,p->partOutput+(size_t)part*p->quantum*2+o,samples);
+                else memset(target,0,samples*sizeof(float));
             }
         }
-        ++p->dryPosition;
-        if(++p->offset==p->quantum) {
+        p->dryPosition+=run; p->offset+=(uint32_t)run; frame+=(int)run;
+        if(p->offset==p->quantum) {
             VMWorkerPacket* packet=&p->shared->packets[p->sequence%VMW_PACKETS];
             uint32_t state=__atomic_load_n(&packet->state,__ATOMIC_ACQUIRE);
             if(state==3) { __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);state=0; }
