@@ -25,6 +25,7 @@ public struct SingleBusStripView: View {
                     VStack(spacing: 0) {
                         EQButton(isActive: settings.isEQEnabled, onLeftClick: { appState.toggleBusEQ(bus: busID) }, onRightClick: { showEQWindow = true })
                         EQMiniCurve(config: settings.eqConfig, enabled: settings.isEQEnabled, sampleRate: Float(appState.engineSampleRate))
+                            .equatable() // Redrawn when the EQ changes, not on every AppState change.
                             .frame(height: 29).contentShape(Rectangle()).onTapGesture { showEQWindow = true }
                             .accessibilityLabel("EQ Preview").accessibilityAddTraits(.isButton)
                     }.background(VMTheme.grooveDark).overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.cyan.opacity(0.3), lineWidth: 1))
@@ -160,7 +161,7 @@ public struct MasterSectionView: View {
     }
 }
 
-struct EQMiniCurve: View {
+struct EQMiniCurve: View, Equatable {
     let config: MasterEQConfig
     let enabled: Bool
     var sampleRate: Float = 48000
