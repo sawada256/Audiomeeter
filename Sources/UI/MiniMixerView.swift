@@ -164,18 +164,29 @@ private struct LiveCompactStereoMeter: View {
 struct CompactStereoMeter: View {
     let level: MeterLevel
     private func fraction(_ db: Float) -> CGFloat { CGFloat(min(1, max(0, (db + 60) / 66))) }
+    /// Drawn with Canvas, like the strip meters: a level change repaints two bars
+    /// instead of resizing views inside a GeometryReader, which put a layout pass of
+    /// the recorder deck (and of the mini mixer) behind every meter frame. Same
+    /// shapes as the layout version: two 5 pt rows 2 pt apart from the top, each a
+    /// faint track, a bar whose gradient spans the bar's own width, and a 1 pt peak tick.
+    /// Edges are snapped to whole pixels as layout did, and the gradient is the same
+    /// LinearGradient style, so the output is pixel-identical to the layout version.
+    @Environment(\.displayScale) private var displayScale
     var body: some View {
-        GeometryReader { geo in
-            VStack(spacing: 2) {
-                ForEach([level.leftRMSDB, level.rightRMSDB].indices, id: \.self) { channel in
-                    let rms = channel == 0 ? level.leftRMSDB : level.rightRMSDB
-                    let peak = channel == 0 ? level.leftPeakDB : level.rightPeakDB
-                    ZStack(alignment: .leading) {
-                        Color.white.opacity(0.12)
-                        LinearGradient(colors: [.green, .yellow, .red], startPoint: .leading, endPoint: .trailing).frame(width: geo.size.width * fraction(rms))
-                        Color.white.frame(width: 1).offset(x: max(0, geo.size.width * fraction(peak) - 1))
-                    }.frame(height: 5).clipped()
+        let left = (fraction(level.leftRMSDB), fraction(level.leftPeakDB))
+        let right = (fraction(level.rightRMSDB), fraction(level.rightPeakDB))
+        let scale = displayScale
+        return Canvas { context, size in
+            func snap(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+            for (row, channel) in [left, right].enumerated() {
+                let y = CGFloat(row) * 7
+                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 5)), with: .color(.white.opacity(0.12)))
+                let bar = snap(size.width * channel.0)
+                if bar > 0 {
+                    context.fill(Path(CGRect(x: 0, y: y, width: bar, height: 5)),
+                                 with: .style(LinearGradient(colors: [.green, .yellow, .red], startPoint: .leading, endPoint: .trailing)))
                 }
+                context.fill(Path(CGRect(x: snap(max(0, size.width * channel.1 - 1)), y: y, width: 1, height: 5)), with: .color(.white))
             }
         }
     }
