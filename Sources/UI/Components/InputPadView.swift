@@ -42,7 +42,9 @@ private struct PadSurface: NSViewRepresentable {
     let next: ()->Void
     func makeNSView(context:Context)->Surface { Surface() }
     func updateNSView(_ view:Surface,context:Context) {
-        view.mode=mode;view.state=state;view.changed=changed;view.next=next;view.needsDisplay=true
+        // Runs on every AppState change; repaint only when what is drawn changed.
+        if view.mode != mode || view.state != state { view.needsDisplay=true }
+        view.mode=mode;view.state=state;view.changed=changed;view.next=next
         view.setAccessibilityLabel(mode.rawValue);view.setAccessibilityValue("\(state.x), \(state.y)")
     }
     final class Surface: NSView {

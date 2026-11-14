@@ -107,7 +107,9 @@ private struct MiniGainSlider: NSViewRepresentable {
     var muted = false
     func makeNSView(context: Context) -> Track { Track() }
     func updateNSView(_ view: Track, context: Context) {
-        view.value = value; view.range = range; view.neutral = neutral; view.scrollStep = scrollStep; view.changed = { value = $0 }; view.needsDisplay = true
+        // Runs on every AppState change; repaint only when what is drawn changed.
+        if view.value != value || view.range != range || view.muted != muted { view.needsDisplay = true }
+        view.value = value; view.range = range; view.neutral = neutral; view.scrollStep = scrollStep; view.changed = { value = $0 }
         view.reverseTrackpad = reverseTrackpad; view.reverseMouse = reverseMouse; view.muted = muted
         view.setAccessibilityHelp(muted ? L10n.text("ミュート中。フェーダーは調整できます") : "")
         view.setAccessibilityLabel(label); view.setAccessibilityValue(NSNumber(value: value))

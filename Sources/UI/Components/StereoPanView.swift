@@ -22,7 +22,9 @@ private struct PanTrack: NSViewRepresentable {
     let changed: (Float) -> Void
     func makeNSView(context: Context) -> PanTrackNSView { PanTrackNSView() }
     func updateNSView(_ view: PanTrackNSView, context: Context) {
-        view.value = value; view.changed = changed; view.needsDisplay = true
+        // Runs on every AppState change; repaint only when what is drawn changed.
+        if view.value != value { view.needsDisplay = true }
+        view.value = value; view.changed = changed
         view.setAccessibilityValue(NSNumber(value: value))
         view.setAccessibilityValueDescription(StereoPanControl.label(value))
     }
