@@ -4768,7 +4768,10 @@ static OSStatus	BlackHole_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
     if(inOperationID == kAudioServerPlugInIOOperationReadInput)
     {
         // If mute is one let's just fill the buffer with zeros or if there's no apps outputting audio
-        if (gMute_Master_Value || inIOCycleInfo->mInputTime.mSampleTime < firstOutputSampleTime || inIOCycleInfo->mInputTime.mSampleTime + inIOBufferFrameSize > lastOutputSampleTime)
+        // Valid audio is [first, last) and, of that, only the newest ring's worth: a read
+        // further behind than the ring would return frames already overwritten by newer ones.
+        if (gMute_Master_Value || inIOCycleInfo->mInputTime.mSampleTime < firstOutputSampleTime || inIOCycleInfo->mInputTime.mSampleTime + inIOBufferFrameSize > lastOutputSampleTime ||
+            inIOCycleInfo->mInputTime.mSampleTime + kRing_Buffer_Frame_Size < lastOutputSampleTime)
         {
             // Clear the ioMainBuffer
             vDSP_vclr(ioMainBuffer, 1, inIOBufferFrameSize * kNumber_Of_Channels);
