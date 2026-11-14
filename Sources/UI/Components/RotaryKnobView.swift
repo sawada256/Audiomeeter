@@ -11,6 +11,7 @@ public struct RotaryKnobView: View {
     public let isLogarithmic: Bool
 
     @State private var dragStartY: CGFloat = 0
+    @State private var dragging = false
     @State private var valueStart: Float = 0
 
     public init(
@@ -96,7 +97,10 @@ public struct RotaryKnobView: View {
             .gesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { gesture in
-                        if dragStartY == 0 {
+                        // A flag, not `dragStartY == 0`: a drag that starts exactly on the
+                        // top edge has a start of 0 and would re-capture on every event.
+                        if !dragging {
+                            dragging = true
                             dragStartY = gesture.startLocation.y
                             valueStart = value
                         }
@@ -124,6 +128,7 @@ public struct RotaryKnobView: View {
                         }
                     }
                     .onEnded { _ in
+                        dragging = false
                         dragStartY = 0
                     }
             )
