@@ -20,5 +20,14 @@ import AVFoundation
         await recorder.finishRecording()
         precondition(next != url)
         print("Recorder lifecycle passed: concurrent async stop, complete drain, restart preserves previous file")
+        // A streamer released before its reader thread runs must not hang in deinit
+        // (the weak capture skipped run(), so nothing signalled the stop).
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            for _ in 0..<500 { _ = try? PlaybackStreamer(url: url) }
+            done.signal()
+        }.start()
+        precondition(done.wait(timeout: .now() + 20) == .success, "Releasing a PlaybackStreamer before its reader starts must not hang")
+        print("Playback streamer released before its reader starts does not hang")
     }
 }

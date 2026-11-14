@@ -33,7 +33,12 @@ final class PlaybackStreamer: @unchecked Sendable {
         fileRate = file.processingFormat.sampleRate
         duration = Double(file.length) / max(1, fileRate)
         vm_counter_store(endGenerationCounter, UInt64.max)
-        let thread = Thread { [weak self] in self?.run(); }
+        // Released before the thread runs, `self` is nil and run() (whose defer signals)
+        // never starts; deinit's stop() would then wait forever. Signal here instead.
+        let finished = self.finished
+        let thread = Thread { [weak self] in
+            if let self { self.run() } else { finished.signal() }
+        }
         thread.name = "AudiomeeterPlaybackReader"
         thread.qualityOfService = .userInitiated
         self.thread = thread
