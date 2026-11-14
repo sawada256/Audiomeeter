@@ -72,3 +72,13 @@ if [ "${VM_TEST_DUPLEX_HAL:-0}" = 1 ]; then
     .build/audio-tests/hal-duplex
     .build/audio-tests/hal-duplex AudiomeeterAUX_UID
 fi
+
+# Opt-in soak of real installed VST3 plugins through the production worker path, e.g.
+#   VM_TEST_INSTALLED_PLUGINS="$HOME/Library/Audio/Plug-Ins/VST3/StemSep RT.vst3:..." Tests/run_audio_tests.sh
+# Copy bundles elsewhere first if they may be reinstalled meanwhile. Plugins that open
+# audio devices (VSTAudioOut) touch the real system and are not suitable.
+if [ -n "${VM_TEST_INSTALLED_PLUGINS:-}" ]; then
+    swiftc -O Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Tests/InstalledPluginSoakTests.swift -o .build/audio-tests/installed-plugin-soak
+    IFS=: read -r -a VM_SOAK_PLUGINS <<< "$VM_TEST_INSTALLED_PLUGINS"
+    .build/audio-tests/installed-plugin-soak "${VM_SOAK_PLUGINS[@]}"
+fi
