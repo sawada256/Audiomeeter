@@ -19,6 +19,7 @@ void vm_juce_destroy(void*);
 void vm_juce_process_side(void*,float*,const float*,int);
 void vm_juce_editor(void*);
 void vm_juce_hide_editor(void*);
+void vm_juce_release_hidden_editor(void*);
 void vm_return_focus_to_parent(int);
 const char* vm_juce_name(void*);
 const char* vm_juce_state(void*);
@@ -180,6 +181,8 @@ public:
             snapshots=0;saveState();snapshotSeen=snapshot;
             __atomic_store_n(&shared->snapshotAck,snapshot,__ATOMIC_RELEASE);
         }
+        // After the closing snapshot above: free the hidden editor so its UI stops running.
+        if(!visible) vm_juce_release_hidden_editor(plugin);
         editorWasVisible=visible;
     }
     void shutdown() override {

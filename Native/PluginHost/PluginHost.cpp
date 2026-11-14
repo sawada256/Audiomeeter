@@ -321,6 +321,15 @@ void vm_juce_editor(void* p) {
     plugin.editor->setVisible(true); plugin.editor->toFront(true);
     if (auto* peer=plugin.editor->getPeer()) vm_configure_editor_clicks(peer->getNativeHandle(),p);
 }
+// A hidden editor is only a hidden window: the plugin's view stays attached and keeps its
+// meters, timers and GPU drawing running. Destroy it once hidden, as a DAW does when a
+// plugin window is closed; reopening already built a new editor. Message thread only, and
+// never from inside the window's own callbacks.
+void vm_juce_release_hidden_editor(void* p) {
+    if (!p) return;
+    auto& plugin = *static_cast<Plugin*>(p);
+    if (plugin.editor && !plugin.editor->isVisible()) plugin.editor.reset();
+}
 void vm_juce_hide_editor(void* p) { if(p) { auto& plugin=*static_cast<Plugin*>(p);if(plugin.editor)plugin.editor->setVisible(false); } }
 int vm_juce_editor_visible(void* p) { auto& plugin=*static_cast<Plugin*>(p);return plugin.editor && plugin.editor->isVisible(); }
 const char* vm_juce_name(void* p) { return static_cast<Plugin*>(p)->name.c_str(); }
