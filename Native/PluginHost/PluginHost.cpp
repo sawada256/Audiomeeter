@@ -46,6 +46,11 @@ struct Plugin {
     std::unique_ptr<AudioPluginInstance> instance;
     std::unique_ptr<EditorWindow> editor;
     AudioBuffer<float> buffer;
+    // The `frames`-long view of `buffer` handed to processBlock. Kept rather than built
+    // per block: an AudioBuffer referring to 32 or more channels heap-allocates its
+    // channel list, which must not happen on the render thread every block.
+    AudioBuffer<float> view;
+    int viewFrames = -1;
     MidiBuffer midi;
     std::string name, state, parameters;
     AudioProcessorParameter* bypass = nullptr;
@@ -158,26 +163,52 @@ void vm_juce_reset(void* p) {
     plugin.instance->reset();
     plugin.dry.clear(); plugin.dryPosition = 0;
 }
+// Fills the plugin's buffer for one block: interleaved stereo main input (downmixed for
+// a mono main bus), the side signal on every auxiliary input, silence elsewhere. Only
+// `frames` samples per channel are touched; the plugin never sees the rest.
+static AudioBuffer<float>& vm_fill_block(Plugin& plugin, const float* audio, const float* side, int frames) {
+    auto& instance = *plugin.instance;
+    float* const* data = plugin.buffer.getArrayOfWritePointers();
+    const int channels = plugin.buffer.getNumChannels();
+    if (plugin.viewFrames != frames) { plugin.view.setDataToReferTo(data, channels, frames); plugin.viewFrames = frames; }
+    for (int channel = 0; channel < channels; ++channel) FloatVectorOperations::clear(data[channel], frames);
+    auto main = instance.getBusBuffer(plugin.buffer, true, 0);
+    if (main.getNumChannels() == 1) {
+        float* mono = main.getWritePointer(0);
+        for (int i = 0; i < frames; ++i) mono[i] = (audio[i*2] + audio[i*2+1]) * .5f;
+    } else if (main.getNumChannels() >= 2) {
+        float* left = main.getWritePointer(0); float* right = main.getWritePointer(1);
+        for (int i = 0; i < frames; ++i) { left[i] = audio[i*2]; right[i] = audio[i*2+1]; }
+    }
+    if (side) {
+        for (int bus = 1; bus < instance.getBusCount(true); ++bus) {
+            auto auxiliary = instance.getBusBuffer(plugin.buffer, true, bus);
+            const int count = auxiliary.getNumChannels();
+            for (int channel = 0; channel < count; ++channel) {
+                float* target = auxiliary.getWritePointer(channel);
+                if (count == 1) for (int i = 0; i < frames; ++i) target[i] = (side[i*2] + side[i*2+1]) * .5f;
+                else for (int i = 0, offset = channel % 2; i < frames; ++i) target[i] = side[i*2+offset];
+            }
+        }
+    }
+    // A plugin may clear() the buffer it was given, which marks the view as clear and
+    // would make AudioBuffer helpers (applyGain, addFrom...) skip the next block's audio.
+    if (channels > 0) plugin.view.getWritePointer(0);
+    return plugin.view;
+}
+static void vm_read_main_output(Plugin& plugin, AudioBuffer<float>& block, float* audio, int frames) {
+    auto output = plugin.instance->getBusBuffer(block, false, 0);
+    const float* left = output.getReadPointer(0);
+    const float* right = output.getReadPointer(jmin(1, output.getNumChannels() - 1));
+    for (int i = 0; i < frames; ++i) { audio[i*2] = left[i]; audio[i*2+1] = right[i]; }
+}
 void vm_juce_process_side(void* p, float* audio, const float* side, int frames) {
     if (frames <= 0 || frames > capacity) return;
     auto& plugin = *static_cast<Plugin*>(p);
     const ScopedLock lock(plugin.instance->getCallbackLock());
-    plugin.buffer.clear();
-    auto main = plugin.instance->getBusBuffer(plugin.buffer, true, 0);
-    for (int i=0; i<frames; ++i) {
-        if (main.getNumChannels()==1) main.setSample(0,i,(audio[i*2]+audio[i*2+1])*.5f);
-        else { main.setSample(0,i,audio[i*2]); main.setSample(1,i,audio[i*2+1]); }
-    }
-    for (int bus=1; bus<plugin.instance->getBusCount(true); ++bus) {
-        auto auxiliary = plugin.instance->getBusBuffer(plugin.buffer,true,bus);
-        for (int channel=0; channel<auxiliary.getNumChannels(); ++channel)
-            for (int i=0; i<frames; ++i)
-                auxiliary.setSample(channel,i,side ? (auxiliary.getNumChannels()==1 ? (side[i*2]+side[i*2+1])*.5f : side[i*2+channel%2]) : 0);
-    }
-    AudioBuffer<float> block(plugin.buffer.getArrayOfWritePointers(),plugin.buffer.getNumChannels(),frames);
-    plugin.midi.clear(); plugin.instance->processBlock(block,plugin.midi);
-    auto output=plugin.instance->getBusBuffer(block,false,0);
-    for (int i=0;i<frames;++i) { audio[i*2]=output.getSample(0,i);audio[i*2+1]=output.getSample(jmin(1,output.getNumChannels()-1),i); }
+    auto& block = vm_fill_block(plugin, audio, side, frames);
+    plugin.midi.clear(); plugin.instance->processBlock(block, plugin.midi);
+    vm_read_main_output(plugin, block, audio, frames);
 }
 void vm_juce_process(void* p,float* audio,int frames) { vm_juce_process_side(p,audio,nullptr,frames); }
 // Full render entry used by the worker: MIDI input and latency-preserving soft bypass.
@@ -208,18 +239,7 @@ void vm_juce_process_ex(void* p,float* audio,const float* side,int frames,const 
     }
     plugin.dryPosition = (plugin.dryPosition + frames) % dryFrames;
     const ScopedLock lock(plugin.instance->getCallbackLock());
-    plugin.buffer.clear();
-    auto main = plugin.instance->getBusBuffer(plugin.buffer, true, 0);
-    for (int i=0; i<frames; ++i) {
-        if (main.getNumChannels()==1) main.setSample(0,i,(audio[i*2]+audio[i*2+1])*.5f);
-        else { main.setSample(0,i,audio[i*2]); main.setSample(1,i,audio[i*2+1]); }
-    }
-    for (int bus=1; bus<plugin.instance->getBusCount(true); ++bus) {
-        auto auxiliary = plugin.instance->getBusBuffer(plugin.buffer,true,bus);
-        for (int channel=0; channel<auxiliary.getNumChannels(); ++channel)
-            for (int i=0; i<frames; ++i)
-                auxiliary.setSample(channel,i,side ? (auxiliary.getNumChannels()==1 ? (side[i*2]+side[i*2+1])*.5f : side[i*2+channel%2]) : 0);
-    }
+    auto& block = vm_fill_block(plugin, audio, side, frames);
     plugin.midi.clear();
     for (int i = 0; i < midiCount; ++i) {
         const uint8 bytes[3] = { (uint8)(midi[i] & 0xff), (uint8)((midi[i] >> 8) & 0x7f), (uint8)((midi[i] >> 16) & 0x7f) };
@@ -227,18 +247,17 @@ void vm_juce_process_ex(void* p,float* audio,const float* side,int frames,const 
         if (kind < 0x80 || kind == 0xf0) continue;
         plugin.midi.addEvent(bytes, kind == 0xc0 || kind == 0xd0 ? 2 : 3, 0);
     }
-    AudioBuffer<float> block(plugin.buffer.getArrayOfWritePointers(),plugin.buffer.getNumChannels(),frames);
     plugin.instance->processBlock(block,plugin.midi);
-    auto output=plugin.instance->getBusBuffer(block,false,0);
-    for (int i=0;i<frames;++i) { audio[i*2]=output.getSample(0,i);audio[i*2+1]=output.getSample(jmin(1,output.getNumChannels()-1),i); }
+    vm_read_main_output(plugin, block, audio, frames);
     if (parts && maxParts > 0) {
         const int available = jmin(maxParts, vm_juce_part_count(p));
         for (int part = 0; part < maxParts; ++part) {
             float* destination = parts + (size_t)part*(size_t)frames*2;
             if (part >= available) { std::memset(destination,0,(size_t)frames*2*sizeof(float)); continue; }
             auto bus = plugin.instance->getBusBuffer(block,false,part+1);
-            const int right = jmin(1, bus.getNumChannels()-1);
-            for (int i=0;i<frames;++i) { destination[i*2]=bus.getSample(0,i); destination[i*2+1]=bus.getSample(right,i); }
+            const float* left = bus.getReadPointer(0);
+            const float* right = bus.getReadPointer(jmin(1, bus.getNumChannels()-1));
+            for (int i=0;i<frames;++i) { destination[i*2]=left[i]; destination[i*2+1]=right[i]; }
         }
     }
 }
