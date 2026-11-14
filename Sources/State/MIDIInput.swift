@@ -60,19 +60,19 @@ final class MIDIInputManager {
     private func receive(_ list: UnsafePointer<MIDIEventList>) {
         var events: [MIDIEvent] = []
         for packet in list.unsafeSequence() {
-            let count = Int(packet.pointee.wordCount)
-            withUnsafeBytes(of: packet.pointee.words) { raw in
-                let words = raw.bindMemory(to: UInt32.self)
-                var index = 0
-                while index < min(count, words.count) {
-                    let word = words[index]
-                    if word >> 28 == 2 {
-                        // Plugins with MIDI input receive every channel-voice message, unbatched.
-                        MIDIPluginRouter.shared.forward(status: UInt8((word >> 16) & 0xFF), data1: UInt8((word >> 8) & 0x7F), data2: UInt8(word & 0x7F))
-                    }
-                    if let event = MIDIEvent.decode(umpWord: word) { events.append(event) }
-                    index += MIDIEvent.umpWordCount(words[index])
+            // Read the words in place. A packet is only as long as its wordCount; copying
+            // `pointee.words` (the full 64-word tuple) reads past the end of a short one.
+            let words = packet.words()
+            var index = words.startIndex
+            let end = min(words.endIndex, words.startIndex + 64)
+            while index < end {
+                let word = words[index]
+                if word >> 28 == 2 {
+                    // Plugins with MIDI input receive every channel-voice message, unbatched.
+                    MIDIPluginRouter.shared.forward(status: UInt8((word >> 16) & 0xFF), data1: UInt8((word >> 8) & 0x7F), data2: UInt8(word & 0x7F))
                 }
+                if let event = MIDIEvent.decode(umpWord: word) { events.append(event) }
+                index += MIDIEvent.umpWordCount(word)
             }
         }
         guard !events.isEmpty else { return }
