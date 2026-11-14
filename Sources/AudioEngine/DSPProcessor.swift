@@ -556,10 +556,13 @@ public final class BusDSP {
         isMuted: Bool,
         mode: BusMode,
         isEQEnabled: Bool = false,
-        eqConfig: MasterEQConfig = MasterEQConfig(),
+        // Optional, not `= MasterEQConfig()`: a default argument is evaluated by the
+        // caller, so that default built a six-band array on the heap every block for
+        // the mixer's fader stage, which never passes a config.
+        eqConfig: MasterEQConfig? = nil,
         limiterEnabled: Bool = true
     ) {
-        if isEQEnabled { processEQ(buffer: buffer, frames: frames, sampleRate: sampleRate, config: eqConfig) }
+        if isEQEnabled, let eqConfig { processEQ(buffer: buffer, frames: frames, sampleRate: sampleRate, config: eqConfig) }
         if isMuted || gainDB <= -59.5 {
             targetGainLinear = 0.0
         } else {
