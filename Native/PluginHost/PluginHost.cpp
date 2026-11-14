@@ -57,7 +57,10 @@ struct Plugin {
     explicit Plugin(std::unique_ptr<AudioPluginInstance> p) : instance(std::move(p)), name(instance->getName().toStdString()) {
         buffer.setSize(jmax(instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()), capacity); midi.ensureSize(4096);
         bypass = instance->getBypassParameter();
-        dry.setSize(2, jlimit(capacity + 1, 262144 + capacity + 1, instance->getLatencySamples() + capacity + 1)); dry.clear();
+        // Sized for the largest latency the transport accepts, not the latency at load:
+        // restoring state (after construction) or a runtime change can raise it, and the
+        // bypassed signal would then be clamped short of the latency the host compensates.
+        dry.setSize(2, VMW_MAX_LATENCY + capacity + 1); dry.clear();
         instance->addListener(&touch);
     }
     ~Plugin() { instance->removeListener(&touch); vm_release_editor_commands(this); editor.reset(); instance->releaseResources(); }
