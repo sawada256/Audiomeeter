@@ -1068,7 +1068,10 @@ extension AppState {
 
     /// Replaces a slot's worker with a fresh one (same settings and state) while audio runs.
     func restartInsert(target: InsertTarget, id: UUID, showEditor: Bool = false, editorRecoveries: Int = 0) {
-        guard let old = hostedInsert(target, id) else { return }
+        // Quitting: shutdown()'s own refreshPlugins() runs after the engine stopped, and a
+        // crashed worker or a pending editor recovery there launched a new worker (and its
+        // IPC) only to dispose it a moment later. Never start workers once quitting began.
+        guard !isShuttingDown, let old = hostedInsert(target, id) else { return }
         old.refresh()
         do {
             let replacement = try HostedInsert(config: old.config, rate: engine.engineSampleRate, block: engine.bufferSize)
@@ -1245,7 +1248,12 @@ extension AppState {
 
     private func startAppPolling() {
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pollAppVolumes(); self?.refreshPlugins(); self?.checkAudioRecovery() }
+            Task { @MainActor in
+                // A tick queued before shutdown() runs after it, and a quit during startup still
+                // starts this timer when startup completes: leave the slots alone once quitting.
+                guard let self, !self.isShuttingDown else { return }
+                self.pollAppVolumes(); self.refreshPlugins(); self.checkAudioRecovery()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         appPollTimer = timer
