@@ -148,6 +148,9 @@ final class HostedInsert {
     }
     /// Editor recoveries already spent on this open request (carried to the replacement).
     var editorRecoveryCount: Int { editorRecoveries }
+    /// Marks a recovery attempt as spent without asking for the editor again: the
+    /// replacement worker could not be launched, and this slot stays in the chain.
+    func spendEditorRecovery(_ recoveries: Int) { editorRecoveries = max(editorRecoveries, recoveries) }
     private func requestEditor() {
         if let handle { editorToken = vmw_editor(handle); editorRequested = Date() }
     }

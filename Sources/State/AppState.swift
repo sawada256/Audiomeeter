@@ -1078,7 +1078,12 @@ extension AppState {
             engine.replaceInsert(old, with: replacement)
             pluginRestartCounts[id, default: 0] += 1
             if showEditor { replacement.showEditor(recoveries: editorRecoveries) }
-        } catch { insertStatus[id] = error.localizedDescription }
+        } catch {
+            insertStatus[id] = error.localizedDescription
+            // The old slot keeps its unanswered editor request; without this it still needs
+            // recovery and every 1 s refresh tried (and failed) to launch a worker again.
+            if showEditor { old.spendEditorRecovery(editorRecoveries) }
+        }
         updateInsertLatency()
     }
 

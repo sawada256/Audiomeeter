@@ -158,6 +158,9 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         fresh.showEditor(); recovered.showEditor(recoveries: 1)
         usleep(5_300_000)
         precondition(fresh.needsEditorRecovery && !recovered.needsEditorRecovery, "Editor recovery must happen once per open request")
+        // A replacement that failed to launch still spends the old slot's recovery.
+        fresh.spendEditorRecovery(fresh.editorRecoveryCount + 1)
+        precondition(!fresh.needsEditorRecovery, "A failed recovery must not be retried every refresh")
         for slot in [fresh, recovered] { kill(slot.workerProcessID!, SIGCONT); slot.shutdown() }
         fflush(stdout); print("Unacknowledged editor is recovered once per request, not in a loop")
         // Quit releases each worker's IPC; leftovers of a dead Audiomeeter are swept at launch.
