@@ -15,10 +15,12 @@ struct PluginPickerView: View {
             query.isEmpty || "\($0.name) \($0.manufacturer) \($0.category)".localizedCaseInsensitiveContains(query)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
-    private var selected: PluginCatalogEntry? { filtered.first { $0.id == selection } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // Filter and sort once per update: the scan publishes progress for every plugin.
+        let filtered = self.filtered
+        let selected = filtered.first { $0.id == selection }
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L10n.text("VST3エフェクトを選択")).font(.title2.bold())
                 Spacer()
