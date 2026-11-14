@@ -25,3 +25,6 @@ dist/
 
 __pycache__/
 *.pyc
+
+# Local agent instructions (not part of the app)
+AGENTS.md
