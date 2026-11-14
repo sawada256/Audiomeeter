@@ -23,6 +23,9 @@ final class PlaybackStreamer: @unchecked Sendable {
     private let segmentStartCounter = vm_counter_create()!
     private let endGenerationCounter = vm_counter_create()!
     private let finished = DispatchSemaphore(value: 0)
+    /// Wakes the reader early: a seek, a stop or a new engine rate. Idle waits are
+    /// otherwise bounded timeouts instead of a fixed 20 ms poll.
+    private let wake = DispatchSemaphore(value: 0)
 
     init(url: URL) throws {
         let file = try AVAudioFile(forReading: url)
@@ -43,6 +46,7 @@ final class PlaybackStreamer: @unchecked Sendable {
     func stop() {
         guard thread != nil else { return }
         vm_counter_store(stopCounter, 1)
+        wake.signal()
         finished.wait()
         thread = nil
     }
@@ -52,9 +56,15 @@ final class PlaybackStreamer: @unchecked Sendable {
     func seek(toFileFrame frame: Int64) {
         vm_counter_store(seekFrameCounter, UInt64(max(0, frame)))
         vm_counter_store(requestedGeneration, vm_counter_load(requestedGeneration) &+ 1)
+        wake.signal()
     }
-    // Render callback side.
-    func setTargetRate(_ rate: Double) { vm_counter_store(targetRateBits, rate.bitPattern) }
+    // Render callback side. Signals only when the rate actually changes (load, clock
+    // change), never per block.
+    func setTargetRate(_ rate: Double) {
+        guard vm_counter_load(targetRateBits) != rate.bitPattern else { return }
+        vm_counter_store(targetRateBits, rate.bitPattern)
+        wake.signal()
+    }
     var requested: UInt64 { vm_counter_load(requestedGeneration) }
     var ready: UInt64 { vm_counter_load(readyGenerationCounter) }
     var segmentStart: UInt64 { vm_counter_load(segmentStartCounter) }
@@ -75,9 +85,10 @@ final class PlaybackStreamer: @unchecked Sendable {
             let wantedRate = Double(bitPattern: vm_counter_load(targetRateBits))
             let wantedGeneration = vm_counter_load(requestedGeneration)
             // Idle waits are long: the ring holds several seconds, and a loaded but paused
-            // or finished file otherwise woke this thread 200-330 times a second forever.
-            // Only a seek waits on them, and 20 ms is well below what a user notices.
-            if wantedRate < 8000 { usleep(20_000); continue }
+            // or finished file otherwise woke this thread many times a second forever.
+            // A seek, stop or rate change ends a wait at once, so only refilling a full
+            // ring relies on the timeout (100 ms is a small part of the ring).
+            if wantedRate < 8000 { _ = wake.wait(timeout: .now() + 0.5); continue }
             if wantedGeneration != generation || wantedRate != rate {
                 // New segment: reposition, rebuild the converter, then publish where it begins.
                 if wantedRate != rate || converter == nil {
@@ -100,8 +111,8 @@ final class PlaybackStreamer: @unchecked Sendable {
                 vm_counter_store(readyGenerationCounter, generation)
             }
             guard let converter, let output else { return }
-            if atEnd { usleep(20_000); continue }
-            if ring.availableWrite() < Int(output.frameCapacity) { usleep(20_000); continue }
+            if atEnd { _ = wake.wait(timeout: .now() + 1); continue }
+            if ring.availableWrite() < Int(output.frameCapacity) { _ = wake.wait(timeout: .now() + 0.1); continue }
             var status: AVAudioConverterOutputStatus = .error
             var error: NSError?
             output.frameLength = 0
