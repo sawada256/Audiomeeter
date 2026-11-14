@@ -39,6 +39,8 @@ clang -O2 -Wno-format-extra-args -framework CoreAudio -framework CoreFoundation 
 .build/audio-tests/driver-duplex
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Tests/PluginWorkerTests.swift -o .build/audio-tests/plugin-worker
 .build/audio-tests/plugin-worker
+clang -O2 -I Native/Realtime/include Tests/WorkerBridgeTests.c -o .build/audio-tests/worker-bridge
+.build/audio-tests/worker-bridge
 clang -O1 -I Native/Realtime/include Native/Realtime/PluginWorkerBridge.c Tests/PluginWorkerLifecycleTests.c -o .build/audio-tests/plugin-worker-lifecycle
 .build/audio-tests/plugin-worker-lifecycle "$TASK_ROOT/.build/plugin-host"
 

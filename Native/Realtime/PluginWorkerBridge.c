@@ -122,7 +122,9 @@ void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,
         for(int channel=0;channel<2;++channel) {
             float value=audio[frame*2+channel];
             p->input[o+channel]=isfinite(value)?value:0;
-            p->side[o+channel]=side?side[frame*2+channel]:0;
+            // Sanitised like the main input: a NaN would poison the plugin's filters for good.
+            float sideValue=side?side[frame*2+channel]:0;
+            p->side[o+channel]=isfinite(sideValue)?sideValue:0;
             p->dry[write+channel]=p->input[o+channel];
             float result=p->wet?p->output[o+channel]:p->dry[read+channel];
             audio[frame*2+channel]=isfinite(result)?result:0;
