@@ -146,5 +146,29 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         let after = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path))?.filter { $0.hasPrefix("audiomeeter-worker-") }.count ?? 0
         precondition(after <= workers, "A failed launch must remove its worker directory")
         fflush(stdout); print("Failed launch throws cleanly and leaves no worker directory")
+        // Quit releases each worker's IPC; leftovers of a dead Audiomeeter are swept at launch.
+        func workerDirectories() -> Set<String> { Set(((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("audiomeeter-worker-") }) }
+        let beforeQuit = workerDirectories()
+        let quitPID = gain.workerProcessID!
+        gain.shutdown(); side.shutdown()
+        precondition(workerDirectories().count == beforeQuit.count - 2, "Quit must remove both worker directories")
+        for _ in 0..<50 { if kill(quitPID, 0) != 0 { break }; usleep(10000) }
+        precondition(kill(quitPID, 0) != 0, "Quit must stop the worker process")
+        let dead = Process(); dead.executableURL = URL(fileURLWithPath: "/usr/bin/true"); try dead.run(); dead.waitUntilExit()
+        let stale = FileManager.default.temporaryDirectory.appendingPathComponent("audiomeeter-worker-STALETEST\(getpid())")
+        let live = FileManager.default.temporaryDirectory.appendingPathComponent("audiomeeter-worker-LIVETEST\(getpid())")
+        let staleSemaphore = "/vmw-stale\(getpid())"
+        for (directory, owner) in [(stale, dead.processIdentifier), (live, getppid())] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            try JSONSerialization.data(withJSONObject: ["parentPID": owner, "semaphore": staleSemaphore]).write(to: directory.appendingPathComponent("config.json"))
+        }
+        let semaphoreHandle = sem_open(staleSemaphore, O_CREAT | O_EXCL, 0o600, 0)
+        precondition(semaphoreHandle != SEM_FAILED); sem_close(semaphoreHandle)
+        HostedInsert.removeStaleWorkerFiles()
+        precondition(!FileManager.default.fileExists(atPath: stale.path), "A dead owner's worker directory must be removed")
+        precondition(FileManager.default.fileExists(atPath: live.path), "A live owner's worker directory must be kept")
+        precondition(sem_open(staleSemaphore, 0) == SEM_FAILED, "A dead owner's semaphore must be unlinked")
+        try FileManager.default.removeItem(at: live)
+        fflush(stdout); print("Quit releases worker IPC; stale IPC of a dead owner is swept, a live owner's is kept")
     }
 }

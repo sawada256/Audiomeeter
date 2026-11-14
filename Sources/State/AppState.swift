@@ -1004,6 +1004,7 @@ extension AppState {
     public func rescanDevices() { deviceManager.refreshDevices() }
 
     private func restoreInserts() {
+        HostedInsert.removeStaleWorkerFiles()
         guard pluginHostingAvailable else { return }
         var restored = engine.inserts
         for target in InsertTarget.all {
@@ -1213,6 +1214,8 @@ extension AppState {
         meterTimer?.invalidate()
         appPollTimer?.invalidate()
         midiInput.stop()
+        // States are saved above; release every worker's IPC instead of leaking it.
+        for slot in engine.inserts.values.flatMap({ $0 }) { slot.shutdown() }
     }
 
     private func startAppPolling() {

@@ -197,6 +197,28 @@ final class HostedInsert {
         if !semaphore.isEmpty { sem_unlink(semaphore); semaphore = "" }
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
+    /// App quit: stops the worker and removes its shared memory, semaphore and directory
+    /// now. Quitting never ran deinit, so every quit left them behind (about 1 MB of
+    /// temporary files and one named semaphore per insert). Engine stopped only.
+    func shutdown() { dispose() }
+    /// Removes worker IPC left by an Audiomeeter process that no longer exists (a crash,
+    /// a forced quit, or builds before `shutdown()`). Directories whose owner is still
+    /// alive, or cannot be identified, are left alone.
+    static func removeStaleWorkerFiles() {
+        let manager = FileManager.default
+        let temporary = manager.temporaryDirectory
+        guard let names = try? manager.contentsOfDirectory(atPath: temporary.path) else { return }
+        let own = ProcessInfo.processInfo.processIdentifier
+        for name in names where name.hasPrefix("audiomeeter-worker-") {
+            let directory = temporary.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: directory.appendingPathComponent("config.json")),
+                  let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let owner = (settings["parentPID"] as? NSNumber)?.int32Value, owner > 0, owner != own,
+                  kill(owner, 0) != 0, errno == ESRCH else { continue }
+            if let semaphore = settings["semaphore"] as? String, semaphore.hasPrefix("/vmw-") { sem_unlink(semaphore) }
+            try? manager.removeItem(at: directory)
+        }
+    }
     var workerProcessID: Int32? { worker?.processIdentifier }
     var latency: Int { handle == nil ? Int(block) : max(Int(block), Int(vmw_latency(handle))) }
     var sidechainChannels: Int { handle == nil ? 0 : Int(vmw_side_channels(handle)) }
