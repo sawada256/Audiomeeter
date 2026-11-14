@@ -1263,7 +1263,11 @@ extension AppState {
             }
         }
         var volumeDevices: [BusID: AudioObjectID] = [:]
-        for bus in visibleBuses where bus.isPhysical {
+        // The device volume bars are display-only. Their HAL queries (several IPC round
+        // trips per bus, every second) are skipped while no window can show them; the
+        // first poll after a window appears refreshes them.
+        let showVolumes = meterWindowVisible()
+        for bus in visibleBuses where bus.isPhysical && showVolumes {
             if let uid = buses[bus]?.deviceUID, let device = outputDevices.first(where: { $0.uid == uid }) { volumeDevices[bus] = device.id }
         }
         // HAL queries may wait on IPC. Never run these periodic reads on the UI thread.
@@ -1281,7 +1285,7 @@ extension AppState {
                 guard let self else { return }
                 self.appQueryInFlight = false
                 guard !self.isShuttingDown else { return }
-                if Date().timeIntervalSince(self.lastDeviceVolumeEdit) > 1.5, self.busDeviceVolumes != volumes { self.busDeviceVolumes = volumes }
+                if showVolumes, Date().timeIntervalSince(self.lastDeviceVolumeEdit) > 1.5, self.busDeviceVolumes != volumes { self.busDeviceVolumes = volumes }
                 if status == noErr, self.systemOutputDeviceID != defaultID { self.systemOutputDeviceID = defaultID }
                 guard self.appTrimRevision == revision else { self.pollAppVolumes(); return }
                 self.applyAppVolumes(defaultID: status == noErr ? defaultID : nil, values: values, requested: requested)
