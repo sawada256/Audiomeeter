@@ -39,6 +39,8 @@ clang -O2 -Wno-format-extra-args -framework CoreAudio -framework CoreFoundation 
 .build/audio-tests/driver-duplex
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Tests/PluginWorkerTests.swift -o .build/audio-tests/plugin-worker
 .build/audio-tests/plugin-worker
+clang -O1 -I Native/Realtime/include Native/Realtime/PluginWorkerBridge.c Tests/PluginWorkerLifecycleTests.c -o .build/audio-tests/plugin-worker-lifecycle
+.build/audio-tests/plugin-worker-lifecycle "$TASK_ROOT/.build/plugin-host"
 
 ENGINE_TEST_SOURCES=(Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/RingBuffer.swift Sources/AudioEngine/Resampler.swift Sources/AudioEngine/AudioBufferIO.swift Sources/AudioEngine/AudioDeviceManager.swift Sources/AudioEngine/AudioDeviceIO.swift Sources/AudioEngine/DSPProcessor.swift Sources/AudioEngine/InputPadDSP.swift Sources/AudioEngine/AudioRecorderPlayer.swift Sources/AudioEngine/PlaybackStreamer.swift Sources/AudioEngine/DAWDuplexTransport.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Sources/AudioEngine/SidechainRouting.swift Sources/AudioEngine/AudiomeeterEngine.swift Sources/AudioEngine/SpectrumAnalysis.swift Sources/AudioEngine/EngineDiagnostics.swift)
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE_TEST_SOURCES[@]}" Tests/MixerLatencyTests.swift -o .build/audio-tests/mixer-latency

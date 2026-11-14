@@ -5,6 +5,7 @@
 #include <semaphore.h>
 #include <unistd.h>
 #include <atomic>
+#include <cerrno>
 #include <sys/event.h>
 #include <pthread.h>
 #include <mach/mach.h>
@@ -71,14 +72,24 @@ public:
         metadata=File(config["metadata"].toString());
         parameterList=metadata.getSiblingFile("parameters.json");
         const int parent=(int)config["parentPID"];
-        std::thread([parent] {
+        // Exit with the app. A parent that is already gone when the watch is registered
+        // (ESRCH) or that we were reparented away from must also end the worker, and an
+        // interrupted wait must not drop the watch: either left an orphan worker behind.
+        if(parent>0) std::thread([parent] {
             int queue=kqueue(); struct kevent event;
             EV_SET(&event,parent,EVFILT_PROC,EV_ADD|EV_ENABLE,NOTE_EXIT,0,nullptr);
-            if(queue>=0 && kevent(queue,&event,1,nullptr,0,nullptr)==0) {
-                if(getppid()!=parent) _exit(0);
-                if(kevent(queue,nullptr,0,&event,1,nullptr)>0) _exit(0);
+            if(queue<0) { if(getppid()!=parent) _exit(0); return; }
+            if(kevent(queue,&event,1,nullptr,0,nullptr)!=0) {
+                if(errno==ESRCH || getppid()!=parent) _exit(0);
+                close(queue); return;
             }
-            if(queue>=0)close(queue);
+            if(getppid()!=parent) _exit(0);
+            for(;;) {
+                const int fired=kevent(queue,nullptr,0,&event,1,nullptr);
+                if(fired>0) _exit(0);
+                if(fired<0 && errno!=EINTR) break;
+            }
+            close(queue);
         }).detach();
         fd=open(config["shared"].toString().toRawUTF8(),O_RDWR);
         if(fd<0) { quit();return; }
