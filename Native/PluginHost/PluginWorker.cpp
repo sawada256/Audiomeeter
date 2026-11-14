@@ -165,11 +165,17 @@ public:
             __atomic_store_n(&next->state,3,__ATOMIC_RELEASE);
         }
     }
+    // Last metadata written. While the editor is open the state is captured every 2 s;
+    // rewriting an unchanged file cost a disk write here and a re-read and re-parse of
+    // the whole (possibly large) state in the app, which reacts to the file's stamp.
+    String savedMetadata;
     void saveState() {
         auto* result=new DynamicObject();
         result->setProperty("name",String::fromUTF8(vm_juce_name(plugin)));
         result->setProperty("state",String::fromUTF8(vm_juce_state(plugin)));
-        metadata.replaceWithText(JSON::toString(var(result)));
+        auto text=JSON::toString(var(result));
+        if(text==savedMetadata && metadata.existsAsFile()) return;
+        if(metadata.replaceWithText(text)) savedMetadata=std::move(text);
     }
     void timerCallback() override {
         auto editor=__atomic_load_n(&shared->editorCommand,__ATOMIC_ACQUIRE);

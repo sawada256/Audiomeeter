@@ -84,6 +84,22 @@ int main(int argc, char** argv) {
         usleep(5333);
     }
     assert(wet > 20 && vmw_fault(live.handle) == 0);
+    // Snapshots rewrite metadata.json only when the plugin state changed (the app
+    // re-reads and re-parses the file whenever its stamp changes).
+    char metadataPath[600]; snprintf(metadataPath, sizeof metadataPath, "%s/metadata.json", live.directory);
+    struct stat before, after;
+    assert(stat(metadataPath, &before) == 0);
+    uint64_t token = vmw_snapshot(live.handle);
+    for (int i = 0; i < 300 && vmw_snapshot_ack(live.handle) < token; ++i) usleep(10000);
+    assert(vmw_snapshot_ack(live.handle) >= token);
+    assert(stat(metadataPath, &after) == 0 && after.st_ino == before.st_ino && "unchanged state must not rewrite metadata");
+    assert(vmw_parameter_push(live.handle, 0, 1.0f));
+    for (int block = 0; block < 8; ++block) { for (int i = 0; i < 512; ++i) audio[i] = 0.5f; vmw_process(live.handle, audio, NULL, 256); usleep(5333); }
+    assert(audio[0] == 0.5f && "parameter push must reach the plugin");
+    token = vmw_snapshot(live.handle);
+    for (int i = 0; i < 300 && vmw_snapshot_ack(live.handle) < token; ++i) usleep(10000);
+    assert(stat(metadataPath, &after) == 0 && after.st_ino != before.st_ino && "changed state must be written");
+    puts("Snapshots write metadata only when the plugin state changed");
     kill(pid, SIGKILL); waitpid(pid, NULL, 0);
     session_close(&live);
     puts("Worker with a live parent loads and renders");
