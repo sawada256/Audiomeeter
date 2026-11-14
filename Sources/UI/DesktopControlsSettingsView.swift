@@ -125,6 +125,12 @@ struct ShortcutRecorder: NSViewRepresentable {
             current = MixerShortcut(keyCode: UInt32(event.keyCode), modifiers: modifiers); changed?(current); finish()
         }
         override func resignFirstResponder() -> Bool { if recording { finish() }; return super.resignFirstResponder() }
+        /// Closing the sheet or switching tabs while waiting for a key removes the button
+        /// without resigning first responder. Without this the hotkeys stayed suspended.
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil, recording { finish() }
+            super.viewWillMove(toWindow: newWindow)
+        }
         override func rightMouseDown(with event: NSEvent) { guard clearAllowed else { return }; current = nil; changed?(nil); finish() }
     }
 }
