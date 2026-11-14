@@ -8,10 +8,12 @@ struct MIDITrigger: Codable, Hashable {
     var channel: UInt8 // 0...15
     var number: UInt8 = 0 // CC or note number; 0 for pitch bend
     var displayName: String {
+        // Int arithmetic: a channel of 255 in a damaged settings file must not trap.
+        let channel = Int(self.channel) + 1
         switch kind {
-        case .controlChange: return "CH\(channel + 1) CC\(number)"
-        case .note: return "CH\(channel + 1) NOTE \(Self.noteName(number))"
-        case .pitchBend: return "CH\(channel + 1) PITCH BEND"
+        case .controlChange: return "CH\(channel) CC\(number)"
+        case .note: return "CH\(channel) NOTE \(Self.noteName(number))"
+        case .pitchBend: return "CH\(channel) PITCH BEND"
         }
     }
     static func noteName(_ number: UInt8) -> String {

@@ -15,6 +15,8 @@ import Foundation
         precondition(MIDIEvent.decode(umpWord: word(0xC0, 1, 0)) == nil && MIDIEvent.decode(umpWord: 0x4090_3C00) == nil)
         precondition(MIDIEvent.umpWordCount(0x4090_3C00) == 2 && MIDIEvent.umpWordCount(0x2090_3C00) == 1 && MIDIEvent.umpWordCount(0xF000_0000) == 4)
         precondition(MIDITrigger(kind: .note, channel: 0, number: 60).displayName == "CH1 NOTE C4")
+        precondition(MIDITrigger(kind: .controlChange, channel: 255, number: 255).displayName == "CH256 CC255", "A damaged trigger must not trap")
+        precondition(MIDITrigger(kind: .note, channel: 15, number: 255).displayName == "CH16 NOTE D#20")
 
         // Encoders and absolute scaling.
         precondition(MIDIValueMode.relativeSigned.steps(1) == 1 && MIDIValueMode.relativeSigned.steps(127) == -1 && MIDIValueMode.relativeSigned.steps(65) == -63)
