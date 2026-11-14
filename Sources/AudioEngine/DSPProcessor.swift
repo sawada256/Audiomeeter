@@ -198,7 +198,17 @@ public struct BiquadFilter {
 public final class ParametricEQ6Band {
     private var filters: [BiquadFilter] = Array(repeating: BiquadFilter(), count: 6)
     private var skipped = [Bool](repeating: true, count: 6)
-    private var lastConfig: MasterEQConfig?
+    /// The band parameters last applied, held by value. Keeping the caller's
+    /// MasterEQConfig instead retained its heap-allocated `bands` array, and replacing
+    /// it on the render thread could release the last reference to the previous
+    /// array there (after the UI thread had drained the retired settings snapshot).
+    private struct BandState: Equatable {
+        var type = FilterType.peaking, freqHz: Float = 0, gainDB: Float = 0, q: Float = 0, isEnabled = false
+    }
+    private var bandStates = [BandState](repeating: BandState(), count: 6)
+    private var bandCount = 0
+    private var isEnabled = false
+    private var configured = false
     private var lastSampleRate: Float = 0.0
 
     public init() {}
@@ -210,12 +220,20 @@ public final class ParametricEQ6Band {
     }
 
     public func update(config: MasterEQConfig, sampleRate: Float) {
-        if lastConfig == config && lastSampleRate == sampleRate { return }
-        lastConfig = config
+        let count = min(6, config.bands.count)
+        isEnabled = config.isEnabled
+        if configured && lastSampleRate == sampleRate && bandCount == count {
+            var same = true
+            for i in 0..<count where !Self.matches(config.bands[i], bandStates[i]) { same = false; break }
+            if same { return }
+        }
+        configured = true
+        bandCount = count
         lastSampleRate = sampleRate
 
-        for i in 0..<min(6, config.bands.count) {
+        for i in 0..<count {
             let band = config.bands[i]
+            bandStates[i] = BandState(type: band.type, freqHz: band.freqHz, gainDB: band.gainDB, q: band.q, isEnabled: band.isEnabled)
             if band.isEnabled {
                 filters[i].configure(type: band.type, sampleRate: sampleRate, freqHz: band.freqHz, gainDB: band.gainDB, q: band.q)
             } else {
@@ -223,13 +241,16 @@ public final class ParametricEQ6Band {
             }
         }
     }
+    private static func matches(_ band: EQBandConfig, _ state: BandState) -> Bool {
+        band.type == state.type && band.freqHz == state.freqHz && band.gainDB == state.gainDB && band.q == state.q && band.isEnabled == state.isEnabled
+    }
 
     public func process(buffer: UnsafeMutablePointer<Float>, frames: Int) {
-        guard let config = lastConfig, config.isEnabled else { return }
-        for i in 0..<min(6, config.bands.count) {
+        guard configured, isEnabled else { return }
+        for i in 0..<bandCount {
             // A disabled band glides to unity before it is skipped; a re-enabled band
             // restarts from clean state at unity and glides to its new response.
-            let active = config.bands[i].isEnabled || !(filters[i].isSettled && filters[i].targetIsIdentity)
+            let active = bandStates[i].isEnabled || !(filters[i].isSettled && filters[i].targetIsIdentity)
             guard active else { skipped[i] = true; continue }
             if skipped[i] { filters[i].clearState(); skipped[i] = false }
             filters[i].processBlock(buffer, frames: frames)
