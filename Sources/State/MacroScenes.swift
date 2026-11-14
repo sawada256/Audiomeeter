@@ -119,10 +119,7 @@ enum MacroScript {
     static func parse(_ source: String) -> (commands: [MacroCommand], errors: [MacroScriptError]) {
         var commands: [MacroCommand] = [], errors: [MacroScriptError] = []
         for (lineIndex, rawLine) in source.components(separatedBy: .newlines).enumerated() {
-            var line = rawLine
-            if let comment = line.range(of: "//") { line = String(line[..<comment.lowerBound]) }
-            if let comment = line.firstIndex(of: "#") { line = String(line[..<comment]) }
-            for statement in splitStatements(line) {
+            for statement in splitStatements(stripComment(rawLine)) {
                 let text = statement.trimmingCharacters(in: .whitespaces)
                 guard !text.isEmpty else { continue }
                 switch parseStatement(text) {
@@ -135,6 +132,41 @@ enum MacroScript {
     }
 
     private enum Outcome { case success(MacroCommand), failure(String) }
+
+    /// Drops a trailing '#' or '//' comment. Inside double quotes both are text, so
+    /// a scene called "Live #2" or "A//B" can be recalled by name.
+    private static func stripComment(_ line: String) -> String {
+        var quoted = false, previous: Character?
+        for index in line.indices {
+            let character = line[index]
+            if character == "\"" { quoted.toggle() }
+            else if !quoted {
+                if character == "#" { return String(line[..<index]) }
+                if character == "/" && previous == "/" { return String(line[..<line.index(before: index)]) }
+            }
+            previous = character
+        }
+        return line
+    }
+
+    /// The assignment operator: the first '=' outside double quotes, with a '+' or
+    /// '-' directly before it making it '+=' or '-='.
+    private static func findOperator(_ text: String) -> (range: Range<String.Index>, operation: MacroOperation)? {
+        var quoted = false
+        for index in text.indices {
+            let character = text[index]
+            if character == "\"" { quoted.toggle() }
+            guard character == "=", !quoted else { continue }
+            let end = text.index(after: index)
+            if index > text.startIndex {
+                let before = text.index(before: index)
+                if text[before] == "+" { return (before..<end, .add) }
+                if text[before] == "-" { return (before..<end, .subtract) }
+            }
+            return (index..<end, .set)
+        }
+        return nil
+    }
 
     /// Index written as a number (`Scene = 2`): truncated like `Int(_:)`, but nil
     /// instead of a trap for values an Int cannot hold (`Scene = 1e30`).
@@ -155,9 +187,7 @@ enum MacroScript {
     }
 
     private static func parseStatement(_ text: String) -> Outcome {
-        let operators: [(String, MacroOperation)] = [("+=", .add), ("-=", .subtract), ("=", .set)]
-        guard let (symbol, operation) = operators.first(where: { text.contains($0.0) }),
-              let range = text.range(of: symbol) else { return .failure(L10n.text("「=」がありません")) }
+        guard let (range, operation) = findOperator(text) else { return .failure(L10n.text("「=」がありません")) }
         let left = text[..<range.lowerBound].trimmingCharacters(in: .whitespaces).lowercased()
         let right = text[range.upperBound...].trimmingCharacters(in: .whitespaces)
         let value: MacroValue

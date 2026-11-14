@@ -26,6 +26,12 @@ import Foundation
         let bad = MacroScript.parse("Strip[0].A1 = 1\nBus[0].Solo = 1\nStrip[x].Mute = 1\nStrip[0].Mute += 1\nFoo = 2\nStrip[0].Gain = loud")
         precondition(bad.commands.count == 1 && bad.errors.map(\.line) == [2, 3, 4, 5, 6], "\(bad.errors)")
 
+        // '#', '//', '+=' and '-=' inside a quoted scene name are text, not syntax.
+        let quoted = MacroScript.parse("Scene = \"Live #2\" # comment\nScene = \"A//B\"; Scene = \"a+=b\" // c\nScene = \"x-=1\"\nBus[0].Gain=-3;Bus[0].Gain-=3")
+        precondition(quoted.errors.isEmpty, "\(quoted.errors)")
+        precondition(quoted.commands.map(\.value) == [.text("Live #2"), .text("A//B"), .text("a+=b"), .text("x-=1"), .number(-3), .number(3)], "\(quoted.commands)")
+        precondition(quoted.commands.map(\.operation) == [.set, .set, .set, .set, .set, .subtract])
+
         // A numeric scene index that an Int cannot hold is ignored instead of trapping.
         precondition(MacroScript.parse("Scene = 1e30").commands == [MacroCommand(object: .scene, property: nil, operation: .set, value: .number(1e30))])
         precondition(MacroScript.index(1e30) == nil && MacroScript.index(-1e30) == nil && MacroScript.index(2.9) == 2 && MacroScript.index(0) == 0)
