@@ -60,7 +60,10 @@ struct Plugin {
     int dryPosition = 0;
     TouchListener touch;
     explicit Plugin(std::unique_ptr<AudioPluginInstance> p) : instance(std::move(p)), name(instance->getName().toStdString()) {
-        buffer.setSize(jmax(instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()), capacity); midi.ensureSize(4096);
+        buffer.setSize(jmax(instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()), capacity);
+        // A MidiBuffer event costs 6 header bytes plus its data; reserve room for a full
+        // MIDI ring (VMW_MIDI_EVENTS) so a burst never grows it on the render thread.
+        midi.ensureSize(VMW_MIDI_EVENTS * 16);
         bypass = instance->getBypassParameter();
         // Sized for the largest latency the transport accepts, not the latency at load:
         // restoring state (after construction) or a runtime change can raise it, and the
