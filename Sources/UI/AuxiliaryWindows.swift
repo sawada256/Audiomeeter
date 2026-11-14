@@ -6,6 +6,9 @@ import AppKit
 enum AuxiliaryWindows {
     enum Kind: String { case macros, routing, diagnostics }
     private static var windows: [Kind: NSWindow] = [:]
+    /// Where each window was when closed, so reopening it keeps its place.
+    private static var frames: [Kind: NSRect] = [:]
+    private static var closeObservers: [Kind: NSObjectProtocol] = [:]
 
     static func show(_ kind: Kind) {
         if let window = windows[kind] { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
@@ -21,10 +24,23 @@ enum AuxiliaryWindows {
         window.title = title
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view.preferredColorScheme(.dark))
-        window.center()
+        if let frame = frames[kind] { window.setFrame(frame, display: false) } else { window.center() }
         windows[kind] = window
+        // A closed window used to keep its SwiftUI tree alive: it kept observing
+        // AppState, and the diagnostics view kept polling the engine and the HAL
+        // twice a second for the rest of the session. Closing now tears it down.
+        closeObservers[kind] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { release(kind) }
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+    private static func release(_ kind: Kind) {
+        guard let window = windows.removeValue(forKey: kind) else { return }
+        frames[kind] = window.frame
+        if let observer = closeObservers.removeValue(forKey: kind) { NotificationCenter.default.removeObserver(observer) }
+        // After the close has finished, so AppKit is done with the content view.
+        DispatchQueue.main.async { window.contentView = nil }
     }
     /// Language changes rebuild windows on next open.
     static func closeAll() { for window in windows.values { window.close() }; windows.removeAll() }
