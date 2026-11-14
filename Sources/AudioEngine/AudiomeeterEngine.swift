@@ -170,6 +170,8 @@ public final class AudiomeeterEngine {
     private var playbackDelays: [BusID: StereoDelayLine] = [:]
     private let routeScratch = UnsafeMutablePointer<Float>.allocate(capacity: 8192)
     private var graphRouting = [UInt16](repeating: 0, count: MixerTopology.nodes)
+    /// Per strip (raw value), the buses it is routed to this cycle (bit = bus raw value).
+    private var cycleStripRoutes = [UInt16](repeating: 0, count: MixerTopology.strips)
     private var graphSidechains = [UInt16](repeating: 0, count: MixerTopology.nodes)
     private var renderGraph = SidechainRenderGraph(routingEdges: [], sidechainEdges: [])
     private var nodeLatencies = [Int](repeating: 0, count: MixerTopology.nodes)
@@ -228,7 +230,15 @@ public final class AudiomeeterEngine {
     private func updateRenderGraph(_ chains: InsertChainSnapshot) {
         for i in 0..<MixerTopology.nodes { graphRouting[i] = 0; graphSidechains[i] = 0 }
         for strip in allStrips {
-            for bus in allBuses where realtimeStripSettings[strip]?.routing[bus] == true {
+            // One settings lookup per strip: each `dictionary[strip]?.routing[bus]` copied
+            // the whole StripSettings (retaining its strings), 7x7 times here and twice
+            // more per bus below, every cycle.
+            var routes: UInt16 = 0
+            if let routing = realtimeStripSettings[strip]?.routing {
+                for bus in allBuses where routing[bus] { routes |= 1 << UInt16(bus.rawValue) }
+            }
+            cycleStripRoutes[strip.rawValue] = routes
+            for bus in allBuses where routes & (1 << UInt16(bus.rawValue)) != 0 {
                 graphRouting[MixerTopology.node(strip)] |= 1 << MixerTopology.node(bus)
             }
         }
@@ -985,12 +995,12 @@ public final class AudiomeeterEngine {
                 let alignRoutes = latencyCompensation || sidechainAlignment
                 var incomingLatency = 0
                 if alignRoutes {
-                    for strip in allStrips where localStripSettings[strip]?.routing[bus] == true {
+                    for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << UInt16(bus.rawValue)) != 0 {
                         incomingLatency = max(incomingLatency, nodeLatencies[MixerTopology.node(strip)])
                     }
                 }
                 memset(bBuf, 0, clampedFrames * 8)
-                for strip in allStrips where localStripSettings[strip]?.routing[bus] == true {
+                for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << UInt16(bus.rawValue)) != 0 {
                     let delay = alignRoutes ? incomingLatency - nodeLatencies[MixerTopology.node(strip)] : 0
                     if delay == 0, let source = stripMixBuffers[strip] {
                         vDSP_vadd(bBuf, 1, source, 1, bBuf, 1, vDSP_Length(clampedFrames * 2))
