@@ -149,7 +149,10 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         }
         // A dialog shown while loading waits for the user, however long that takes.
         try with(["AM_TEST_LOAD_DIALOG": "4"]) {
-            let dialog = try insert(); var notes = Set<String>()
+            let dialog = try insert(); var notes = Set<String>(); let pid = dialog.workerProcessID!
+            precondition(wait(3) { windowCount(pid) == 1 }, "The dialog must be visible")
+            dialog.showEditor() // The edit button while loading.
+            precondition(wait(2) { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }, "The edit button must raise the dialog")
             precondition(wait(12) { dialog.refresh(); notes.insert(dialog.status); return dialog.isLoaded || dialog.faultCode != 0 })
             precondition(dialog.isLoaded, "A plugin waiting in a dialog must not be killed: \(dialog.status)")
             precondition(notes.contains { $0.contains("応答を待っています") }, "\(notes)")

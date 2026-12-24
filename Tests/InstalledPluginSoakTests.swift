@@ -61,7 +61,7 @@ func makeRealtime(period seconds: Double) {
         while insert.status == L10n.text("読込中…") && Date().timeIntervalSince(begin) < 20 { usleep(20000); insert.refresh() }
         let loadSeconds = Date().timeIntervalSince(begin)
         guard insert.status.isEmpty, let pid = insert.workerProcessID else { log("FAIL: load status '\(insert.status)' after \(loadSeconds) s"); return nil }
-        log(String(format: "loaded in %.2f s (app timeout 15 s); latency %d (cap %d), parts %d, side ch %d, bypass param %@",
+        log(String(format: "loaded in %.2f s (app limit 180 s); latency %d (cap %d), parts %d, side ch %d, bypass param %@",
                    loadSeconds, insert.latency - frames, Int(VMW_MAX_LATENCY), insert.partCount, insert.sidechainChannels, insert.hasBypassParameter ? "yes" : "no"))
 
         let buffer = UnsafeMutablePointer<Float>.allocate(capacity: 8192); defer { buffer.deallocate() }
