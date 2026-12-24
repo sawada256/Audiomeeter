@@ -37,8 +37,10 @@ if [ "${VM_TEST_INSTALLED_HAL:-0}" = 1 ]; then .build/audio-tests/hal-trim; fi
 
 clang -O2 -Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -framework Accelerate Tests/DriverDuplexTests.c -o .build/audio-tests/driver-duplex
 .build/audio-tests/driver-duplex
-clang -O2 -Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -framework Accelerate Tests/DriverOnDemandTests.c -o .build/audio-tests/driver-on-demand
-.build/audio-tests/driver-on-demand
+for VM_DUPLEX in 1 0; do # AUX2 and B3
+    clang -O2 -Wno-format-extra-args -DVM_DAW_DUPLEX=$VM_DUPLEX -framework CoreAudio -framework CoreFoundation -framework Accelerate Tests/DriverOnDemandTests.c -o .build/audio-tests/driver-on-demand
+    .build/audio-tests/driver-on-demand
+done
 # Switching the real AUX2/B3 devices is opt-in: it needs the installed drivers and changes
 # the Mac's device list for a few seconds.
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/AudioDeviceManager.swift Sources/AudioEngine/VirtualDevicePublisher.swift Tests/VirtualDevicePublisherTests.swift -o .build/audio-tests/virtual-device-publisher

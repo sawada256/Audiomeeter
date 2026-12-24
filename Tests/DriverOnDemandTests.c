@@ -2,7 +2,9 @@
 // every lookup agrees at each step, and the choice survives a restart of coreaudiod.
 #include <assert.h>
 #define VM_ON_DEMAND 1
-#define VM_DAW_DUPLEX 1
+#ifndef VM_DAW_DUPLEX
+#define VM_DAW_DUPLEX 1 /* AUX2; build again with 0 for B3 */
+#endif
 #include "../Drivers/BlackHoleCore.c"
 
 #define DRIVER gAudioServerPlugInDriverRef
@@ -164,7 +166,7 @@ int main(void) {
 
     restart(); checkVisible(true);
 
-    // Both directions of the duplex pair carry audio.
+    // Both directions carry audio (AUX2: two rings; B3: the endpoints share one).
     assert(!BlackHole_StartIO(DRIVER, kObjectID_Device, 0) && !BlackHole_StartIO(DRIVER, kObjectID_Device2, 0));
     transfer(kObjectID_Device, kObjectID_Device2, 512, .1f);
     transfer(kObjectID_Device2, kObjectID_Device, 512, -.1f);
@@ -180,7 +182,10 @@ int main(void) {
     Float64 sample; UInt64 hostTime, seed;
     assert(!BlackHole_GetZeroTimeStamp(DRIVER, kObjectID_Device, 0, &sample, &hostTime, &seed));
     assert(!BlackHole_StopIO(DRIVER, kObjectID_Device, 0) && !BlackHole_StopIO(DRIVER, kObjectID_Device2, 0));
-    assert(!gRingBuffer && !gReturnRingBuffer);
+    assert(!gRingBuffer);
+#if VM_DAW_DUPLEX
+    assert(!gReturnRingBuffer);
+#endif
     assert(!BlackHole_RemoveDeviceClient(DRIVER, kObjectID_Device, &client) && atomic_load(&gVMClients[0].pid) == 0);
     restart(); checkVisible(false);
 
@@ -204,6 +209,6 @@ int main(void) {
         usleep(200); clearNotices();
     }
     assert(!configurationRequests);
-    puts("On-demand driver passed: hidden by default, consistent lookups, notifications, IO, teardown, persistence");
+    printf("On-demand driver (%s) passed: hidden by default, consistent lookups, notifications, IO, teardown, persistence\n", VM_DAW_DUPLEX ? "AUX2, duplex" : "B3");
     fflush(stdout); _exit(0); // late notifications of the switching loop may still be queued
 }
