@@ -418,9 +418,6 @@ final class PluginRuntime {
         if FileManager.default.isExecutableFile(atPath: helper.path) { return helper }
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/plugin-host/\(workerPath)")
     }
-    private init() {
-        let candidates = [Bundle.main.bundleURL.appendingPathComponent("Contents/Frameworks/libVMPluginHost.dylib").path,
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/plugin-host/libVMPluginHost.dylib").path]
-        available = FileManager.default.isExecutableFile(atPath: Self.workerURL.path) && candidates.contains { vm_host_load($0) != 0 }
-    }
+    // The mixer itself never loads plugin or JUCE code: workers scan and run everything.
+    private init() { available = FileManager.default.isExecutableFile(atPath: Self.workerURL.path) }
 }

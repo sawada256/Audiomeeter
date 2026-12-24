@@ -47,7 +47,7 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
     }
     static func pass(_ text: String) { print(text); fflush(stdout) }
 
-    static func main() throws {
+    @MainActor static func main() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         setenv("AM_TEST_LOG", log.path, 1); setenv("AM_TEST_COMMAND", command.path, 1)
@@ -58,6 +58,7 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         try asynchronousState()
         try editorDuringSlowLoadAndDialogs()
         try quitRequests()
+        try scanning()
     }
 
     static func editorNeverShowsADockIcon() throws {
@@ -233,5 +234,69 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         send("logout")
         precondition(wait(5) { kill(pid, 0) != 0 }, "The worker must not hold up a logout")
         pass("A quit request hides the editor; logout, restart and shutdown are not refused")
+    }
+
+    /// Scans private copies of the test plugins with a private cache; the user's plugin
+    /// folders and catalog are not touched. Without moduleinfo.json the scanner has to load
+    /// and create the plugin, as it does for most real ones.
+    @MainActor static func scanning() throws {
+        let manager = FileManager.default, cache = folder.appendingPathComponent("catalog.json")
+        func library(_ name: String, _ plugins: [(String, String)]) throws -> URL {
+            let root = folder.appendingPathComponent(name)
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            for (source, target) in plugins {
+                let copy = root.appendingPathComponent(target + ".vst3")
+                try manager.copyItem(atPath: source, toPath: copy.path)
+                try? manager.removeItem(at: copy.appendingPathComponent("Contents/Resources/moduleinfo.json"))
+            }
+            return root.resolvingSymlinksInPath()
+        }
+        func scan(_ catalog: PluginCatalog, force: Bool = false) -> Double {
+            let start = Date(); catalog.scan(force: force)
+            precondition(wait(60) { !catalog.scanning }); return Date().timeIntervalSince(start)
+        }
+        let gain = artefacts + "VMTestGain_artefacts/Release/VST3/Audiomeeter Test Gain.vst3"
+        let root = try library("scan", [(behaviour, "Behaviour"), (gain, "Gain")])
+        try manager.createDirectory(at: root.appendingPathComponent("Nothing.vst3/Contents"), withIntermediateDirectories: true)
+
+        // A crash costs only that plugin, is retried by later scans, and is forgotten once it works.
+        try? manager.removeItem(at: log)
+        with(["AM_TEST_LOAD_CRASH": "1"]) {
+            let catalog = PluginCatalog(roots: [root], cacheURL: cache)
+            _ = scan(catalog)
+            precondition(catalog.entries.map(\.name) == ["Audiomeeter Test Gain"], "\(catalog.entries)")
+            precondition(catalog.failures.count == 2 && catalog.failures[0].contains("異常終了") && catalog.failures[1].contains("macOS用"), "\(catalog.failures)")
+        }
+        let again = PluginCatalog(roots: [root], cacheURL: cache)
+        with(["AM_TEST_EXIT_CRASH": "1"]) { _ = scan(again) } // Some plugins crash while unloading.
+        precondition(again.entries.count == 2 && again.failures.count == 1, "\(again.failures)")
+        let created = lines().filter { $0 == "create" }.count
+        _ = scan(again)
+        precondition(lines().filter { $0 == "create" }.count == created, "An unchanged library must not be scanned again")
+        // A forced rescan that times out keeps the entry of an unchanged plugin.
+        with(["AM_TEST_LOAD_SECONDS": "30"]) {
+            let slow = PluginCatalog(roots: [root], cacheURL: cache, scanLimit: 2)
+            precondition(scan(slow, force: true) < 10, "The time limit must end a hung scan")
+            precondition(slow.entries.count == 2 && slow.failures.contains { $0.contains("タイムアウト") }, "\(slow.entries.count) \(slow.failures)")
+        }
+        // Caches from before the worker did the scanning recorded load errors as "no effects".
+        let old = PluginScanRecord(fingerprint: "a", entries: [], error: nil, scanner: nil)
+        precondition(PluginScanRecord.needsScan(old, fingerprint: "a") && !PluginScanRecord.needsScan(PluginScanRecord(fingerprint: "a", entries: [], error: nil), fingerprint: "a"))
+        var failing = PluginScanRecord(fingerprint: "a", entries: [], error: "x", attempts: 1)
+        for _ in 0..<2 { precondition(PluginScanRecord.needsScan(failing, fingerprint: "a")); failing = .merge(PluginScanRecord(fingerprint: "a", entries: [], error: "x", attempts: 1), previous: failing) }
+        precondition(!PluginScanRecord.needsScan(failing, fingerprint: "a") && PluginScanRecord.needsScan(failing, fingerprint: "b"), "Three failures are final until the plugin changes")
+
+        // Several at a time, and a cancelled scan ends its processes at once.
+        let many = try library("many", (1...PluginCatalog.parallelScans).map { (behaviour, "Copy \($0)") })
+        with(["AM_TEST_LOAD_SECONDS": "2"]) {
+            let elapsed = scan(PluginCatalog(roots: [many], cacheURL: folder.appendingPathComponent("many.json")))
+            if PluginCatalog.parallelScans > 1 { precondition(elapsed < 2 * Double(PluginCatalog.parallelScans), "Scans must overlap: \(elapsed) s") }
+        }
+        with(["AM_TEST_LOAD_SECONDS": "30"]) {
+            let catalog = PluginCatalog(roots: [many], cacheURL: folder.appendingPathComponent("cancelled.json"))
+            catalog.scan(); _ = wait(2) { false }; catalog.cancel()
+            precondition(wait(3) { !catalog.scanning } && catalog.failures.isEmpty, "Cancelling must stop running scans and record nothing")
+        }
+        pass("Scanning isolates and retries crashes, explains broken bundles, runs in parallel and cancels at once")
     }
 }

@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import VMNative
 
 final class MixerHostingView: NSHostingView<MainView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -128,16 +127,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showMixer(); return true }
 }
 
-// A separate scanner process isolates crashes and hangs from the running mixer.
-if (CommandLine.arguments.count == 4 || CommandLine.arguments.count == 5) && CommandLine.arguments[1] == "--scan-vst3" {
-    guard vm_host_load(CommandLine.arguments[2]) != 0 else { exit(2) }
-    let data = Data(String(cString: vm_plugin_scan(CommandLine.arguments[3])).utf8)
-    if CommandLine.arguments.count == 5 {
-        do { try data.write(to: URL(fileURLWithPath: CommandLine.arguments[4]), options: .atomic) }
-        catch { exit(3) }
-    } else { FileHandle.standardOutput.write(data) }
-    exit(0)
-}
 if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--scan-vst3-library" {
     Task { @MainActor in
         let catalog = PluginCatalog.shared

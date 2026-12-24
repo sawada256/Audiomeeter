@@ -25,6 +25,8 @@ void vm_configure_worker_application(void);
 void vm_stay_accessory(void);
 int vm_quitting_for_logout(void);
 const char* vm_juce_identifier(void*);
+const char* vm_juce_scan(const char*);
+const char* vm_juce_scan_error();
 const char* vm_juce_name(void*);
 const char* vm_juce_state(void*);
 void vm_juce_restore(void*,const char*);
@@ -74,14 +76,7 @@ public:
     const String getApplicationName() override { return "AM Plugin Worker"; }
     const String getApplicationVersion() override { return "1.1.0"; }
     bool moreThanOneInstanceAllowed() override { return true; }
-    void initialise(const String& arguments) override {
-        StringArray args; args.addTokens(arguments,true); args.trim();
-        if(args.size()!=1) { quit();return; }
-        auto config=JSON::parse(File(args[0].unquoted()));
-        metadata=File(config["metadata"].toString());
-        parameterList=metadata.getSiblingFile("parameters.json");
-        vm_configure_worker_application();
-        const int parent=(int)config["parentPID"];
+    static void watchParent(int parent) {
         // Exit with the app. A parent that is already gone when the watch is registered
         // (ESRCH) or that we were reparented away from must also end the worker, and an
         // interrupted wait must not drop the watch: either left an orphan worker behind.
@@ -101,6 +96,31 @@ public:
             }
             close(queue);
         }).detach();
+    }
+    // --scan <plugin> <output>: lists the plugin's effects as {"entries":[...],"error":"..."}.
+    // A process per plugin, so one that crashes or hangs costs only itself. Leaves without
+    // unloading the plugin: the answer is complete, and some crash on the way out.
+    static void scan(const String& path,const File& output) {
+        auto* result=new DynamicObject();
+        result->setProperty("entries",JSON::parse(String::fromUTF8(vm_juce_scan(path.toRawUTF8()))));
+        result->setProperty("error",String::fromUTF8(vm_juce_scan_error()));
+        _exit(output.replaceWithText(JSON::toString(var(result),true)) ? 0 : 1);
+    }
+    void initialise(const String&) override {
+        const auto args=getCommandLineParameterArray();
+        if(args.size()==3 && args[0]=="--scan") {
+            vm_configure_worker_application();
+            watchParent((int)getppid());
+            MessageManager::callAsync([path=args[1],output=File(args[2])] { scan(path,output); });
+            return;
+        }
+        if(args.size()!=1) { quit();return; }
+        auto config=JSON::parse(File(args[0]));
+        metadata=File(config["metadata"].toString());
+        parameterList=metadata.getSiblingFile("parameters.json");
+        vm_configure_worker_application();
+        const int parent=(int)config["parentPID"];
+        watchParent(parent);
         fd=open(config["shared"].toString().toRawUTF8(),O_RDWR);
         if(fd<0) { fail("ipc:");return; }
         shared=static_cast<VMWorkerShared*>(mmap(nullptr,sizeof(VMWorkerShared),PROT_READ|PROT_WRITE,MAP_SHARED,fd,0));

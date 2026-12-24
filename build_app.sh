@@ -16,10 +16,9 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
 echo "Packaging $APP_NAME..."
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$CONTENTS_DIR/Frameworks"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$DIR/Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 cp "$DIR/LICENSE.md" "$RESOURCES_DIR/LICENSE.md"
-cp "$DIR/.build/plugin-host/libVMPluginHost.dylib" "$CONTENTS_DIR/Frameworks/"
 
 cp -R "$DIR/LICENSES" "$RESOURCES_DIR/LICENSES"
 cp "$DIR/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md"
@@ -88,7 +87,6 @@ if [ "${VM_DISTRIBUTION_SIGN:-0}" = 1 ]; then
         "Developer ID Application:"*) ;;
         *) echo "Distribution requires an explicit Developer ID Application identity." >&2; exit 1 ;;
     esac
-    codesign --force --options runtime --timestamp --sign "$VM_SIGNING_IDENTITY" "$CONTENTS_DIR/Frameworks/libVMPluginHost.dylib"
     codesign --force --options runtime --timestamp --entitlements "$DIR/Packaging/PluginWorker.entitlements" --sign "$VM_SIGNING_IDENTITY" "$WORKER_APP"
     codesign --force --options runtime --timestamp --sign "$VM_SIGNING_IDENTITY" "$APP_DIR"
 elif [ -n "$VM_SIGNING_IDENTITY" ]; then

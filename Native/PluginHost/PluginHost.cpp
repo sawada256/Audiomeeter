@@ -177,12 +177,20 @@ const char* vm_juce_identifier(void* p) {
 void* vm_juce_create(const char* path, double rate, int block, char* error, int errorSize) {
     return vm_juce_create_named(path, "", rate, block, error, errorSize);
 }
+// Why the last vm_juce_scan found no classes at all: "load:<system's reason>", or empty.
+static std::string scanError;
+const char* vm_juce_scan_error() { return scanError.c_str(); }
 const char* vm_juce_scan(const char* path) {
     initialiseJuce_GUI();
     static std::string result;
     VST3PluginFormat format;
     OwnedArray<PluginDescription> types;
     format.findAllTypesForFile(types, String::fromUTF8(path));
+    scanError.clear();
+    if (types.isEmpty()) {
+        char reason[768] = {0}; vm_bundle_load_error(path, reason, sizeof(reason));
+        scanError = std::string("load:") + reason;
+    }
     Array<var> entries;
     for (auto* description : types) {
         if (description->isInstrument) continue;

@@ -10,10 +10,65 @@ struct PluginCatalogEntry: Codable, Identifiable, Equatable {
     var id: String { path + "|" + identifier }
 }
 
-private struct PluginScanRecord: Codable {
+struct PluginScanRecord: Codable, Equatable {
+    /// Raised when a newer scanner can find or explain more. Only records without any
+    /// effect are scanned again for it: "nothing found" used to hide every load error.
+    static let currentScanner = 2
+    static let maximumAttempts = 3
     var fingerprint: String
     var entries: [PluginCatalogEntry]
     var error: String?
+    var scanner: Int? = currentScanner
+    /// Crashes and timeouts so far with this version of the plugin; nil for a final answer.
+    /// They can depend on the moment (a busy Mac, a licence server), so the next few scans
+    /// try again instead of listing the plugin as broken until a full rescan.
+    var attempts: Int? = nil
+
+    static func needsScan(_ record: PluginScanRecord?, fingerprint: String) -> Bool {
+        guard let record, record.fingerprint == fingerprint else { return true }
+        if let attempts = record.attempts { return attempts < maximumAttempts }
+        return record.entries.isEmpty && record.scanner != currentScanner
+    }
+    /// What to remember after `result` replaces `previous`.
+    static func merge(_ result: PluginScanRecord, previous: PluginScanRecord?) -> PluginScanRecord {
+        guard result.attempts != nil, let previous, previous.fingerprint == result.fingerprint else { return result }
+        var merged = result
+        merged.attempts = (previous.attempts ?? 0) + 1
+        merged.entries = previous.entries // An unchanged plugin that was usable still is.
+        return merged
+    }
+}
+
+/// One scanner process. Waits without occupying a thread, and ends with its task.
+private final class PluginScanProcess: @unchecked Sendable {
+    enum Outcome { case finished(Int32), timedOut, failed(String) }
+    private let process = Process()
+    private let lock = NSLock()
+    private var expired = false
+
+    func run(_ executable: URL, _ arguments: [String], limit: TimeInterval) async -> Outcome {
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let deadline = DispatchWorkItem { [self] in lock.withLock { expired = true }; stop() }
+        defer { deadline.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                process.terminationHandler = { [self] process in
+                    continuation.resume(returning: lock.withLock { expired } ? .timedOut : .finished(process.terminationStatus))
+                }
+                do { try process.run() } catch {
+                    process.terminationHandler = nil
+                    continuation.resume(returning: .failed(error.localizedDescription)); return
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + limit, execute: deadline)
+                if Task.isCancelled { stop() } // Cancelled before the process existed.
+            }
+        } onCancel: { stop() }
+    }
+    // SIGKILL: a hung plugin can ignore SIGTERM, and a scanner has nothing to save.
+    private func stop() { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
 }
 
 @MainActor
@@ -25,10 +80,20 @@ final class PluginCatalog: ObservableObject {
     @Published private(set) var failures: [String] = []
     private var records: [String: PluginScanRecord] = [:]
     private var scanTask: Task<Void, Never>?
-    private let cacheURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    private let roots: [URL]
+    private let cacheURL: URL
+    nonisolated static let defaultRoots = [URL(fileURLWithPath: "/Library/Audio/Plug-Ins/VST3"),
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Audio/Plug-Ins/VST3")]
+    nonisolated static let defaultCache = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Audiomeeter/plugin-catalog.json")
+    /// Longer than one plugin needs, because several are scanned at a time.
+    let scanLimit: TimeInterval
+    /// Scanning is mostly waiting for disk, signature and licence checks; a few at a time
+    /// shorten a first scan of a large library without starving the running mixer.
+    nonisolated static let parallelScans = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
 
-    private init() {
+    init(roots: [URL] = defaultRoots, cacheURL: URL = defaultCache, scanLimit: TimeInterval = 60) {
+        self.roots = roots; self.cacheURL = cacheURL; self.scanLimit = scanLimit
         if let data = try? Data(contentsOf: cacheURL),
            let cache = try? JSONDecoder().decode([String: PluginScanRecord].self, from: data) {
             records = cache
@@ -41,29 +106,38 @@ final class PluginCatalog: ObservableObject {
     func scan(force: Bool = false) {
         guard !scanning else { return }
         guard PluginRuntime.shared.available else { progress = L10n.text("VST3ホストが利用できません。"); return }
-        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        let bundledHost = Bundle.main.bundleURL.appendingPathComponent("Contents/Frameworks/libVMPluginHost.dylib")
-        let host = FileManager.default.fileExists(atPath: bundledHost.path) ? bundledHost :
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/plugin-host/libVMPluginHost.dylib")
         scanning = true
         scanTask = Task {
-            let paths = await Task.detached(priority: .utility) { Self.discover() }.value
+            let roots = self.roots, known = records, limit = scanLimit
+            // Off the main thread: reading a few hundred bundles made opening the picker stall.
+            let (paths, pending) = await Task.detached(priority: .utility) {
+                let paths = Self.discover(roots)
+                let pending = paths.map { ($0, Self.fingerprint($0)) }.filter { force || PluginScanRecord.needsScan(known[$0.0.path], fingerprint: $0.1) }
+                return (paths, pending)
+            }.value
             let pathSet = Set(paths.map(\.path))
             records = records.filter { pathSet.contains($0.key) }
-            for (index, url) in paths.enumerated() {
-                if Task.isCancelled { break }
-                progress = "\(index + 1) / \(paths.count) · \(url.deletingPathExtension().lastPathComponent)"
-                let fingerprint = Self.fingerprint(url)
-                if !force, records[url.path]?.fingerprint == fingerprint { continue }
-                let result = await Task.detached(priority: .utility) {
-                    Self.inspect(url, executable: executable, host: host, fingerprint: fingerprint)
-                }.value
-                records[url.path] = result
-                publish()
-                save()
-            }
             publish()
-            save()
+            var finished = paths.count - pending.count, saved = Date()
+            await withTaskGroup(of: (URL, PluginScanRecord?).self) { group in
+                var waiting = pending.makeIterator()
+                func startNext() {
+                    guard !Task.isCancelled, let (url, fingerprint) = waiting.next() else { return }
+                    group.addTask(priority: .utility) { (url, await Self.inspect(url, fingerprint: fingerprint, limit: limit)) }
+                }
+                for _ in 0..<Self.parallelScans { startNext() }
+                while let (url, record) = await group.next() {
+                    finished += 1
+                    progress = "\(finished) / \(paths.count) · \(url.deletingPathExtension().lastPathComponent)"
+                    if let record {
+                        records[url.path] = PluginScanRecord.merge(record, previous: records[url.path])
+                        publish()
+                        if Date().timeIntervalSince(saved) > 2 { save(); saved = Date() }
+                    }
+                    startNext()
+                }
+            }
+            if !pending.isEmpty || records.count != known.count { save() }
             progress = Task.isCancelled ? L10n.text("スキャンを停止しました") : L10n.text("{0} エフェクト · {1} 件の読込エラー", [String(describing: entries.count), String(describing: failures.count)])
             scanning = false
             scanTask = nil
@@ -81,10 +155,8 @@ final class PluginCatalog: ObservableObject {
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(records) { try? data.write(to: cacheURL, options: .atomic) }
     }
-    nonisolated private static func discover() -> [URL] {
+    nonisolated private static func discover(_ roots: [URL]) -> [URL] {
         let manager = FileManager.default
-        let roots = [URL(fileURLWithPath: "/Library/Audio/Plug-Ins/VST3"),
-                     manager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Audio/Plug-Ins/VST3")]
         var results: [String: URL] = [:]
         for root in roots {
             guard let enumerator = manager.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
@@ -102,35 +174,25 @@ final class PluginCatalog: ObservableObject {
             return "\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values?.fileSize ?? 0)"
         }.joined(separator: "|")
     }
-    nonisolated private static func inspect(_ url: URL, executable: URL, host: URL, fingerprint: String) -> PluginScanRecord {
-        let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("vm-scan-\(UUID().uuidString).json")
-        FileManager.default.createFile(atPath: outputURL.path, contents: nil)
-        defer { try? FileManager.default.removeItem(at: outputURL) }
-        do {
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = ["--scan-vst3", host.path, url.path, outputURL.path]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            let deadline = Date().addingTimeInterval(20)
-            while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if process.isRunning {
-                process.terminate()
-                // A plugin can ignore SIGTERM. Reap it without leaving a scan process behind.
-                Thread.sleep(forTimeInterval: 0.1)
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                process.waitUntilExit()
-                return PluginScanRecord(fingerprint: fingerprint, entries: [], error: L10n.text("20秒でタイムアウト（再スキャンで再試行）"))
-            }
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                return PluginScanRecord(fingerprint: fingerprint, entries: [], error: L10n.text("スキャナー終了コード {0}", [String(describing: process.terminationStatus)]))
-            }
-            let entries = try JSONDecoder().decode([PluginCatalogEntry].self, from: Data(contentsOf: outputURL))
-            return PluginScanRecord(fingerprint: fingerprint, entries: entries, error: nil)
-        } catch {
-            return PluginScanRecord(fingerprint: fingerprint, entries: [], error: error.localizedDescription)
+    /// nil when the scan was cancelled.
+    nonisolated private static func inspect(_ url: URL, fingerprint: String, limit: TimeInterval) async -> PluginScanRecord? {
+        func failure(_ text: String, retry: Bool = false) -> PluginScanRecord {
+            PluginScanRecord(fingerprint: fingerprint, entries: [], error: text, attempts: retry ? 1 : nil)
+        }
+        if let problem = PluginBundle.problem(url.path) { return failure(problem) }
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("vm-scan-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let outcome = await PluginScanProcess().run(PluginRuntime.workerURL, ["--scan", url.path, output.path], limit: limit)
+        if Task.isCancelled { return nil }
+        struct Answer: Decodable { var entries: [PluginCatalogEntry]; var error: String }
+        // The answer is written whole or not at all, so it counts however the process ended.
+        if let data = try? Data(contentsOf: output), let answer = try? JSONDecoder().decode(Answer.self, from: data) {
+            return answer.error.isEmpty ? PluginScanRecord(fingerprint: fingerprint, entries: answer.entries, error: nil) : failure(PluginBundle.describe(answer.error))
+        }
+        switch outcome {
+        case .timedOut: return failure(L10n.text("{0}秒でタイムアウト", [String(Int(limit))]), retry: true)
+        case .finished(let status): return failure(L10n.text("スキャン中にプラグインが異常終了しました（コード {0}）", [String(status)]), retry: true)
+        case .failed(let reason): return failure(reason, retry: true)
         }
     }
 }
