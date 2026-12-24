@@ -13,6 +13,7 @@ struct MiniMixerView: View {
         case .automatic: return state.systemOutputStrip.map { [$0] } ?? []
         case .vaio: return [.virtualVAIO]
         case .aux: return [.virtualAUX]
+        case .aux2: return [.virtualAUX2]
         case .both: return [.virtualVAIO, .virtualAUX]
         }
     }

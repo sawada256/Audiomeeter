@@ -39,18 +39,18 @@ import Foundation
             precondition(abs(samples[i] - (expectedValues[i] ?? 0)) < 0.00001, "\(message): frame \(i) = \(samples[i]), expected \(expectedValues[i] ?? 0)")
         }
     }
-    static func sameBlockAndAlignment(frames: UInt32, align: Bool, inputInsert: Bool = false, manual: Int = 0, twoStages: Bool = false) throws {
+    static func sameBlockAndAlignment(frames: UInt32, align: Bool, inputInsert: Bool = false, manual: Int = 0, twoStages: Bool = false, side: BusID = .B1, main: StripID = .virtualVAIO) throws {
         let engine = try engine(frames: frames)
         engine.sidechainAlignmentEnabled = align
-        engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
-        engine.updateStripSettings(strip: .hardware1) { $0.routing = RoutingMatrix(b1: true) }
-        engine.updateBusSettings(bus: .B1) { $0.delayMilliseconds = Double(manual) / 48 }
+        engine.updateStripSettings(strip: main) { $0.routing = RoutingMatrix(a1: true) }
+        engine.updateStripSettings(strip: .hardware1) { $0.routing = RoutingMatrix(); $0.routing[side] = true }
+        engine.updateBusSettings(bus: side) { $0.delayMilliseconds = Double(manual) / 48 }
         let source = try slot(gain: true, frames: frames)
-        let receiver = try slot(sidechain: .B1, position: inputInsert || twoStages ? .pre : .post, frames: frames)
-        let target: InsertTarget = inputInsert ? .strip(.virtualVAIO) : .bus(.A1)
-        engine.inserts[.bus(.B1)] = [source]; engine.inserts[target] = [receiver]
-        if twoStages { engine.inserts[target]!.append(try slot(sidechain: .B1, frames: frames)) }
-        let result = impulses(engine)[.A1]!
+        let receiver = try slot(sidechain: side, position: inputInsert || twoStages ? .pre : .post, frames: frames)
+        let target: InsertTarget = inputInsert ? .strip(main) : .bus(.A1)
+        engine.inserts[.bus(side)] = [source]; engine.inserts[target] = [receiver]
+        if twoStages { engine.inserts[target]!.append(try slot(sidechain: side, frames: frames)) }
+        let result = impulses(engine, main: main)[.A1]!
         let sourceLatency = Int(frames) + manual, effectLatency = Int(frames) + 37
         if twoStages {
             assertImpulses(result, [(sourceLatency + 2 * effectLatency, 0.0625)], message: "PRE/POST source timing")
@@ -60,7 +60,7 @@ import Foundation
             assertImpulses(result, [(effectLatency, 0.05), (sourceLatency + effectLatency, 0.025)], message: "Unaligned mode must preserve main latency")
         }
         precondition(receiver.alignmentDelaySamples == (align ? sourceLatency : 0))
-        print("Current-block bus sidechain: frames=\(frames), alignment=\(align), input=\(inputInsert), manual=\(manual), PRE+POST=\(twoStages) passed")
+        print("Current-block bus sidechain: frames=\(frames), alignment=\(align), input=\(inputInsert), manual=\(manual), PRE+POST=\(twoStages), \(side.name) -> \(target.name) passed")
     }
     static func zeroExtraBlock() throws {
         let engine = try engine()
@@ -111,6 +111,14 @@ import Foundation
         config.sidechainBus = .A1
         graph = SidechainRenderGraph(strips: [:], inserts: [.bus(.A1): [config]])
         precondition(graph.usesPreviousBlock(source: .A1, target: .bus(.A1)))
+        // The last bus and strip: node 15 feeding node 7, and the cycle back through B3.
+        config.sidechainBus = .B3
+        graph = SidechainRenderGraph(strips: [.hardware1: StripSettings(routing: RoutingMatrix(b3: true))], inserts: [.strip(.virtualAUX2): [config]])
+        precondition(graph.order.count == 16 && Set(graph.order).count == 16)
+        precondition(graph.order.firstIndex(of: MixerTopology.node(.B3))! < graph.order.firstIndex(of: MixerTopology.node(.virtualAUX2))!)
+        precondition(!graph.usesPreviousBlock(source: .B3, target: .strip(.virtualAUX2)))
+        graph = SidechainRenderGraph(strips: [.virtualAUX2: StripSettings(routing: RoutingMatrix(b3: true))], inserts: [.strip(.virtualAUX2): [config]])
+        precondition(graph.usesPreviousBlock(source: .B3, target: .strip(.virtualAUX2)))
         print("Input/bus cycles, self-feedback, bypassed edges, and topological processing order passed")
     }
     static func independentOutputAlignment() throws {
@@ -144,6 +152,8 @@ import Foundation
         try sameBlockAndAlignment(frames: 512, align: true)
         try sameBlockAndAlignment(frames: 256, align: true, inputInsert: true, manual: 120)
         try sameBlockAndAlignment(frames: 512, align: true, manual: 120, twoStages: true)
+        try sameBlockAndAlignment(frames: 512, align: true, side: .B3)
+        try sameBlockAndAlignment(frames: 256, align: true, inputInsert: true, manual: 120, side: .B3, main: .virtualAUX2)
         try feedback()
         let mixer = try engine()
         mixer.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }

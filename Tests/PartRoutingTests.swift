@@ -145,6 +145,9 @@ import Foundation
         precondition(legacy == [.bus(.B1), nil], "\(legacy)")
         let roundTrip = try JSONDecoder().decode([PartDestination?].self, from: JSONEncoder().encode([PartDestination.strip(.virtualAUX), .bus(.B2), nil]))
         precondition(roundTrip == [.strip(.virtualAUX), .bus(.B2), nil])
+        let expansion: [PartDestination?] = [.strip(.virtualAUX2), .bus(.B3)]
+        let expansionTrip = try JSONDecoder().decode([PartDestination?].self, from: JSONEncoder().encode(expansion))
+        precondition(expansionTrip == expansion)
         print("PartRoutingTests: all passed")
     }
 }

@@ -1,12 +1,12 @@
 import Foundation
 
 /// Node layout shared by the render graph, latency arrays and node masks:
-/// seven input strips (raw values 0...6) followed by seven output buses.
+/// eight input strips (raw values 0...7) followed by eight output buses.
 enum MixerTopology {
     /// One bit per node. 32 bits leave headroom: with 16 nodes in a UInt16,
     /// `(1 << nodes) - 1` would shift the bit out and trap on the subtraction.
     typealias Mask = UInt32
-    static let strips = 7, buses = 7, nodes = 14
+    static let strips = 8, buses = 8, nodes = 16
     static func node(_ strip: StripID) -> Int { strip.rawValue }
     static func node(_ bus: BusID) -> Int { strips + bus.rawValue }
     static func node(_ destination: PartDestination) -> Int {

@@ -36,6 +36,12 @@ import Foundation
         precondition(MacroScript.parse("Scene = 1e30").commands == [MacroCommand(object: .scene, property: nil, operation: .set, value: .number(1e30))])
         precondition(MacroScript.index(1e30) == nil && MacroScript.index(-1e30) == nil && MacroScript.index(2.9) == 2 && MacroScript.index(0) == 0)
 
+        let expansion = MacroScript.parse("Strip[7].B3 = toggle; Bus[7].Gain = -6")
+        precondition(expansion.errors.isEmpty && expansion.commands == [
+            MacroCommand(object: .strip(7), property: .b3, operation: .set, value: .toggle),
+            MacroCommand(object: .bus(7), property: .gain, operation: .set, value: .number(-6))], "\(expansion)")
+        precondition(MacroProperty.b3.bus == .B3 && Set(MacroProperty.allCases.compactMap(\.bus)) == Set(BusID.allCases))
+
         // Value helpers.
         precondition(MacroScript.number(current: 0, operation: .subtract, value: .number(70), range: -60...12) == -60)
         precondition(MacroScript.number(current: -6, operation: .add, value: .number(3), range: -60...12) == -3)
@@ -66,6 +72,13 @@ import Foundation
         precondition(decoded.buttons == [button] && decoded.scenes == [scene])
         let legacy = try JSONDecoder().decode(RoutingMatrix.self, from: Data(#"{"a1":true,"a2":false,"a3":false,"b1":true,"b2":false}"#.utf8))
         precondition(legacy == RoutingMatrix(a1: true, b1: true) && legacy[.A5] == false)
+        precondition(legacy[.B3] == false && legacy == RoutingMatrix(a1: true, b1: true, b3: false), "A missing B3 key means not routed")
+        let routed = try JSONDecoder().decode(RoutingMatrix.self, from: JSONEncoder().encode(RoutingMatrix(b3: true)))
+        precondition(routed[.B3] && routed != RoutingMatrix())
+        // Raw values are the keys of saved strips, buses, inserts and MIDI targets.
+        precondition(StripID.allCases.map(\.rawValue) == [0, 1, 2, 5, 6, 3, 4, 7] && BusID.allCases.map(\.rawValue) == [0, 1, 2, 5, 6, 3, 4, 7])
+        precondition(InsertTarget.strip(.virtualAUX2).id == 107 && InsertTarget.bus(.B3).id == 7)
+        for target in InsertTarget.all { precondition(InsertTarget.from(target.id) == target) }
         // Settings saved before the color pad rename still load (key and mode value).
         var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(StripSettings())) as! [String: Any]
         let pad = old.removeValue(forKey: "intellipan")
@@ -81,6 +94,17 @@ import Foundation
         let renamed = try JSONDecoder().decode(InputPadMode.self, from: Data(#""COLOR PAN""#.utf8))
         precondition(renamed == .colorPan)
         precondition(DedicatedDevice.returnBus("AudiomeeterB2_UID") == .B2 && DedicatedDevice.returnBus(nil) == nil)
+        precondition(DedicatedDevice.returnBus("AudiomeeterB3_UID") == .B3 && DedicatedDevice.returns.contains("AudiomeeterB3_UID"))
+        precondition(DedicatedDevice.playbackStrip("AudiomeeterAUX2_UID") == .virtualAUX2 && DedicatedDevice.playbackStrip("AudiomeeterAUX_UID") == .virtualAUX && DedicatedDevice.playbackStrip("AudiomeeterB3_UID") == nil)
+
+        // Layout: the older 3+2 default, the full 5+3 expansion, order, and bad saved counts.
+        let small = ChannelLayout(), large = ChannelLayout(hardwareInputs: 5, physicalBuses: 5, virtualChannels: 3)
+        precondition(small.strips == [.hardware1, .hardware2, .hardware3, .virtualVAIO, .virtualAUX] && small.buses == [.A1, .A2, .A3, .B1, .B2])
+        precondition(large.strips.map(\.shortName) == ["IN 1", "IN 2", "IN 3", "IN 4", "IN 5", "VAIO", "AUX", "AUX2"])
+        precondition(large.buses.map(\.name) == ["A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3"] && large.hiddenTargets.isEmpty)
+        precondition(small.hiddenTargets == [.strip(.hardware4), .strip(.hardware5), .strip(.virtualAUX2), .bus(.A4), .bus(.A5), .bus(.B3)])
+        precondition(ChannelLayout(virtualChannels: 3).strips.last == .virtualAUX2 && ChannelLayout(virtualChannels: 3).buses.last == .B3)
+        precondition(ChannelLayout(hardwareInputs: 99, physicalBuses: -1, virtualChannels: 0) == ChannelLayout(hardwareInputs: 5, physicalBuses: 3, virtualChannels: 2))
         print("Macro scripts passed: parsing, errors, value helpers, scoped scene merge, library and legacy routing decode")
     }
 }

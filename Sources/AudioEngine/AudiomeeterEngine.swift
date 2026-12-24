@@ -68,11 +68,10 @@ public final class AudiomeeterEngine {
     private var dawOutputs: [BusID: AudioOutputIO] = [:]
     private let dawRings: [BusID: StereoRingBuffer] = [
         .B1: StereoRingBuffer(capacityFrames: 16384),
-        .B2: StereoRingBuffer(capacityFrames: 16384)
+        .B2: StereoRingBuffer(capacityFrames: 16384),
+        .B3: StereoRingBuffer(capacityFrames: 16384)
     ]
-    private func dawBus(for strip: StripID) -> BusID? {
-        switch strip { case .virtualVAIO: return .B1; case .virtualAUX: return .B2; default: return nil }
-    }
+    private func dawBus(for strip: StripID) -> BusID? { strip.duplexBus }
     private var masterDeviceID: AudioObjectID?
     private var masterIOProcID: AudioDeviceIOProcID?
     private var outputIOs: [BusID: AudioOutputIO] = [:]
@@ -231,7 +230,7 @@ public final class AudiomeeterEngine {
         for i in 0..<MixerTopology.nodes { graphRouting[i] = 0; graphSidechains[i] = 0 }
         for strip in allStrips {
             // One settings lookup per strip: each `dictionary[strip]?.routing[bus]` copied
-            // the whole StripSettings (retaining its strings), 7x7 times here and twice
+            // the whole StripSettings (retaining its strings), 8x8 times here and twice
             // more per bus below, every cycle.
             var routes: MixerTopology.Mask = 0
             if let routing = realtimeStripSettings[strip]?.routing {

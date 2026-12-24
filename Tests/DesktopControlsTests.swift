@@ -19,8 +19,12 @@ import Foundation
         prefs.hotkeys = [MixerHotkeyBinding(target: 104, action: .decrease, shortcut: MixerShortcut(keyCode: 80, modifiers: 4096)), MixerHotkeyBinding(target: 999)]
         prefs.normalize()
         precondition(prefs.gainStep == 1 && prefs.overlayOpacity == 0.15 && prefs.mediaTarget == 0 && prefs.hotkeys.count == 1)
+        prefs.mediaTarget = 107
+        prefs.hotkeys += [7, 107, 8, 108].map { MixerHotkeyBinding(target: $0) }
+        prefs.normalize()
+        precondition(prefs.mediaTarget == 107 && prefs.hotkeys.map(\.target) == [104, 7, 107], "B3 and AUX2 are valid targets; unknown ids are not")
         prefs.gainStep = 0.5; prefs.overlayMode = .held; prefs.overlayCorner = .bottomLeft
-        prefs.showAppTrims = true; prefs.appTrimSource = .automatic
+        prefs.showAppTrims = true; prefs.appTrimSource = .aux2
         prefs.overlayChannels[104] = MiniMixerChannel(fader: true, meter: false)
         prefs.reverseTrackpadScroll = false; prefs.reverseMouseScroll = true
         let restored = try JSONDecoder().decode(DesktopControlsPreferences.self, from: JSONEncoder().encode(prefs))

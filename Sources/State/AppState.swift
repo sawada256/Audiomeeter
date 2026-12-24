@@ -155,11 +155,10 @@ public final class AppState: ObservableObject {
     // Configurable layout: 3 to 5 physical input strips and A buses.
     @Published var hardwareInputCount = 3
     @Published var physicalBusCount = 3
-    var visibleStrips: [StripID] { StripID.allCases.filter { $0.hardwareIndex.map { $0 < hardwareInputCount } ?? true } }
-    var visibleBuses: [BusID] { BusID.allCases.filter { $0.physicalIndex.map { $0 < physicalBusCount } ?? true } }
-    func isVisible(_ target: InsertTarget) -> Bool {
-        switch target { case .strip(let strip): return visibleStrips.contains(strip); case .bus(let bus): return visibleBuses.contains(bus) }
-    }
+    var layout: ChannelLayout { ChannelLayout(hardwareInputs: hardwareInputCount, physicalBuses: physicalBusCount) }
+    var visibleStrips: [StripID] { layout.strips }
+    var visibleBuses: [BusID] { layout.buses }
+    func isVisible(_ target: InsertTarget) -> Bool { layout.contains(target) }
     var visibleRecordingSources: [RecordingSource] {
         let order = visibleBuses.map { InsertTarget.bus($0) } + visibleStrips.map { InsertTarget.strip($0) }
         return order.compactMap { target in RecordingSource.allCases.first { $0.target == target } }
@@ -529,7 +528,7 @@ public final class AppState: ObservableObject {
         if let source = InternalBusRouting.source(device?.uid) {
             strips[strip]?.routing[source] = false
             if InternalBusRouting.hasCycle(strips) {
-                strips[strip]?.routing[.B1] = false; strips[strip]?.routing[.B2] = false
+                for bus in BusID.virtualBuses { strips[strip]?.routing[bus] = false }
             }
             if let routing = strips[strip]?.routing { engine.updateStripSettings(strip: strip) { $0.routing = routing } }
         }
@@ -1305,7 +1304,7 @@ extension AppState {
 
     // MARK: macOS output device and device volume
 
-    /// Output devices the Mac can play to (Audiomeeter's mixer-only B1/B2 returns excluded).
+    /// Output devices the Mac can play to (Audiomeeter's mixer-only B1-B3 returns excluded).
     var systemOutputChoices: [AudioDeviceInfo] {
         outputDevices.filter { !DedicatedDevice.returns.contains($0.uid) }
     }
@@ -1326,7 +1325,7 @@ extension AppState {
     /// One tap: Mac output -> Audiomeeter VAIO, and a second tap returns to the previous device.
     func toggleSystemOutputVAIO() {
         if systemOutputIsVAIO {
-            guard let previous = outputDevices.first(where: { $0.uid == previousSystemOutputUID }) ?? systemOutputChoices.first(where: { $0.id != vaioPlaybackDevice?.id && !DedicatedDevice.vaio.union(DedicatedDevice.aux).contains($0.uid) }) else { return }
+            guard let previous = outputDevices.first(where: { $0.uid == previousSystemOutputUID }) ?? systemOutputChoices.first(where: { $0.id != vaioPlaybackDevice?.id && !DedicatedDevice.playback.contains($0.uid) }) else { return }
             setSystemOutput(previous)
         } else if let vaio = vaioPlaybackDevice {
             setSystemOutput(vaio)
@@ -1350,7 +1349,7 @@ extension AppState {
     private func applyAppVolumes(defaultID: AudioObjectID?, values: [StripID: Result<[VMAppClient], Error>], requested: [StripID: (AudioDeviceID, String)]) {
         if let defaultID {
             let uid = deviceManager.findDevice(byID: defaultID)?.uid
-            let selected: StripID? = uid.map(DedicatedDevice.vaio.contains) == true ? .virtualVAIO : uid.map(DedicatedDevice.aux.contains) == true ? .virtualAUX : nil
+            let selected = DedicatedDevice.playbackStrip(uid).flatMap { layout.contains($0) ? $0 : nil }
             if systemOutputStrip != selected { systemOutputStrip = selected }
         }
         for strip in [StripID.virtualVAIO, .virtualAUX] {

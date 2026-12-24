@@ -10,6 +10,8 @@ public enum BusID: Int, CaseIterable, Identifiable, Codable {
     case A5 = 6
     case B1 = 3
     case B2 = 4
+    /// Optional third virtual bus (expansion layout).
+    case B3 = 7
 
     public var id: Int { rawValue }
 
@@ -22,6 +24,7 @@ public enum BusID: Int, CaseIterable, Identifiable, Codable {
         case .A5: return "A5"
         case .B1: return "B1"
         case .B2: return "B2"
+        case .B3: return "B3"
         }
     }
 
@@ -32,10 +35,15 @@ public enum BusID: Int, CaseIterable, Identifiable, Codable {
     public var physicalIndex: Int? {
         switch self { case .A1: return 0; case .A2: return 1; case .A3: return 2; case .A4: return 3; case .A5: return 4; default: return nil }
     }
+    /// 0-based position among virtual buses (B1 = 0), or nil for A buses.
+    public var virtualIndex: Int? {
+        switch self { case .B1: return 0; case .B2: return 1; case .B3: return 2; default: return nil }
+    }
 
     public var isVirtual: Bool {
-        return self == .B1 || self == .B2
+        return virtualIndex != nil
     }
+    public static let virtualBuses: [BusID] = allCases.filter(\.isVirtual)
 
     public var defaultLabel: String {
         switch self {
@@ -46,6 +54,7 @@ public enum BusID: Int, CaseIterable, Identifiable, Codable {
         case .A5: return "HARDWARE OUT 5"
         case .B1: return "VIRTUAL OUT B1 (VAIO)"
         case .B2: return "VIRTUAL OUT B2 (AUX)"
+        case .B3: return "VIRTUAL OUT B3 (AUX2)"
         }
     }
 }
@@ -59,6 +68,8 @@ public enum StripID: Int, CaseIterable, Identifiable, Codable {
     case hardware5 = 6
     case virtualVAIO = 3
     case virtualAUX = 4
+    /// Optional third virtual strip (expansion layout).
+    case virtualAUX2 = 7
 
     public var id: Int { rawValue }
 
@@ -71,6 +82,7 @@ public enum StripID: Int, CaseIterable, Identifiable, Codable {
         case .hardware5: return "HARDWARE INPUT 5"
         case .virtualVAIO: return "AUDIOMEETER VAIO"
         case .virtualAUX: return "AUDIOMEETER AUX"
+        case .virtualAUX2: return "AUDIOMEETER AUX2"
         }
     }
 
@@ -83,6 +95,7 @@ public enum StripID: Int, CaseIterable, Identifiable, Codable {
         case .hardware5: return "IN 5"
         case .virtualVAIO: return "VAIO"
         case .virtualAUX: return "AUX"
+        case .virtualAUX2: return "AUX2"
         }
     }
 
@@ -93,10 +106,46 @@ public enum StripID: Int, CaseIterable, Identifiable, Codable {
     public var hardwareIndex: Int? {
         switch self { case .hardware1: return 0; case .hardware2: return 1; case .hardware3: return 2; case .hardware4: return 3; case .hardware5: return 4; default: return nil }
     }
+    /// 0-based position among virtual strips (VAIO = 0), or nil for hardware strips.
+    public var virtualIndex: Int? {
+        switch self { case .virtualVAIO: return 0; case .virtualAUX: return 1; case .virtualAUX2: return 2; default: return nil }
+    }
 
     public var isVirtual: Bool {
-        return self == .virtualVAIO || self == .virtualAUX
+        return virtualIndex != nil
     }
+    /// The B bus recorded from the same dedicated device this strip plays from
+    /// (VAIO/B1, AUX/B2, AUX2/B3).
+    var duplexBus: BusID? {
+        switch self { case .virtualVAIO: return .B1; case .virtualAUX: return .B2; case .virtualAUX2: return .B3; default: return nil }
+    }
+}
+
+/// How many channels the mixer shows. Strips and buses outside the layout keep their
+/// settings but are hidden: they hold no device, pass no audio and cost nothing.
+/// `strips` and `buses` give the on-screen order, which macro indices also follow.
+public struct ChannelLayout: Equatable {
+    public static let hardwareRange = 3...5, physicalRange = 3...5, virtualRange = 2...3
+    public let hardwareInputs: Int, physicalBuses: Int, virtualChannels: Int
+    /// Out-of-range and missing (older settings) counts fall back to a valid layout.
+    public init(hardwareInputs: Int? = nil, physicalBuses: Int? = nil, virtualChannels: Int? = nil) {
+        func clamp(_ value: Int?, _ range: ClosedRange<Int>) -> Int { min(range.upperBound, max(range.lowerBound, value ?? range.lowerBound)) }
+        self.hardwareInputs = clamp(hardwareInputs, Self.hardwareRange)
+        self.physicalBuses = clamp(physicalBuses, Self.physicalRange)
+        self.virtualChannels = clamp(virtualChannels, Self.virtualRange)
+    }
+    public func contains(_ strip: StripID) -> Bool {
+        strip.hardwareIndex.map { $0 < hardwareInputs } ?? strip.virtualIndex.map { $0 < virtualChannels } ?? false
+    }
+    public func contains(_ bus: BusID) -> Bool {
+        bus.physicalIndex.map { $0 < physicalBuses } ?? bus.virtualIndex.map { $0 < virtualChannels } ?? false
+    }
+    public func contains(_ target: InsertTarget) -> Bool {
+        switch target { case .strip(let strip): return contains(strip); case .bus(let bus): return contains(bus) }
+    }
+    public var strips: [StripID] { StripID.allCases.filter { contains($0) } }
+    public var buses: [BusID] { BusID.allCases.filter { contains($0) } }
+    public var hiddenTargets: Set<InsertTarget> { Set(InsertTarget.all.filter { !contains($0) }) }
 }
 
 public struct AudioDeviceInfo: Identifiable, Hashable, Codable {
@@ -139,8 +188,10 @@ public struct RoutingMatrix: Codable, Equatable {
     // Optional so settings saved before A4/A5 existed still decode.
     public var a4: Bool?
     public var a5: Bool?
+    /// Likewise optional: the third virtual bus came later still.
+    public var b3: Bool?
 
-    public init(a1: Bool = false, a2: Bool = false, a3: Bool = false, b1: Bool = false, b2: Bool = false, a4: Bool = false, a5: Bool = false) {
+    public init(a1: Bool = false, a2: Bool = false, a3: Bool = false, b1: Bool = false, b2: Bool = false, a4: Bool = false, a5: Bool = false, b3: Bool = false) {
         self.a1 = a1
         self.a2 = a2
         self.a3 = a3
@@ -148,6 +199,7 @@ public struct RoutingMatrix: Codable, Equatable {
         self.b2 = b2
         self.a4 = a4
         self.a5 = a5
+        self.b3 = b3
     }
 
     public static func == (lhs: RoutingMatrix, rhs: RoutingMatrix) -> Bool {
@@ -164,6 +216,7 @@ public struct RoutingMatrix: Codable, Equatable {
             case .A5: return a5 ?? false
             case .B1: return b1
             case .B2: return b2
+            case .B3: return b3 ?? false
             }
         }
         set {
@@ -175,6 +228,7 @@ public struct RoutingMatrix: Codable, Equatable {
             case .A5: a5 = newValue
             case .B1: b1 = newValue
             case .B2: b2 = newValue
+            case .B3: b3 = newValue
             }
         }
     }
@@ -462,15 +516,25 @@ public struct MeterLevel: Equatable {
 public enum DedicatedDevice {
     public static let vaio: Set<String> = ["Audiomeeter_UID", "Voicemeeter_UID"]
     public static let aux: Set<String> = ["AudiomeeterAUX_UID", "VoicemeeterAUX_UID"]
+    public static let aux2: Set<String> = ["AudiomeeterAUX2_UID"]
     public static let b1: Set<String> = ["AudiomeeterB1_UID", "VoicemeeterB1_UID"]
     public static let b2: Set<String> = ["AudiomeeterB2_UID", "VoicemeeterB2_UID"]
-    public static var returns: Set<String> { b1.union(b2) }
+    public static let b3: Set<String> = ["AudiomeeterB3_UID"]
+    public static let returns: Set<String> = b1.union(b2).union(b3)
+    /// Devices apps play into (one per virtual strip).
+    public static let playback: Set<String> = vaio.union(aux).union(aux2)
     /// Display names of the same devices, used only to auto-assign on first launch.
     static let vaioNames: Set<String> = ["Audiomeeter", "Audiomeeter VAIO", "Voicemeeter", "Voicemeeter VAIO"]
     static let auxNames: Set<String> = ["Audiomeeter AUX", "Voicemeeter AUX"]
+    static let aux2Names: Set<String> = ["Audiomeeter AUX2"]
+    /// The virtual strip whose dedicated playback device has this UID.
+    public static func playbackStrip(_ uid: String?) -> StripID? {
+        guard let uid else { return nil }
+        return vaio.contains(uid) ? .virtualVAIO : aux.contains(uid) ? .virtualAUX : aux2.contains(uid) ? .virtualAUX2 : nil
+    }
     public static func returnBus(_ uid: String?) -> BusID? {
         guard let uid else { return nil }
-        return b1.contains(uid) ? .B1 : b2.contains(uid) ? .B2 : nil
+        return b1.contains(uid) ? .B1 : b2.contains(uid) ? .B2 : b3.contains(uid) ? .B3 : nil
     }
 }
 
@@ -484,13 +548,13 @@ public enum InternalBusRouting {
             guard !visited.contains(current) else { return false }
             let nextVisited = visited.union([current])
             for setting in strips.values where source(setting.deviceUID) == current {
-                for next in [BusID.B1, .B2] where setting.routing[next] {
+                for next in BusID.virtualBuses where setting.routing[next] {
                     if next == target || reaches(next, target, nextVisited) { return true }
                 }
             }
             return false
         }
-        return reaches(.B1, .B1, []) || reaches(.B2, .B2, [])
+        return BusID.virtualBuses.contains { reaches($0, $0, []) }
     }
 }
 
@@ -511,7 +575,7 @@ public enum InsertTarget: Hashable, Identifiable {
     case bus(BusID), strip(StripID)
     public var id: Int { switch self { case .bus(let bus): return bus.rawValue; case .strip(let strip): return 100 + strip.rawValue } }
     var name: String { switch self { case .bus(let bus): return bus.name; case .strip(let strip): return strip.shortName } }
-    static var all: [InsertTarget] { BusID.allCases.map { .bus($0) } + StripID.allCases.map { .strip($0) } }
+    public static var all: [InsertTarget] { BusID.allCases.map { .bus($0) } + StripID.allCases.map { .strip($0) } }
     static func from(_ id: Int) -> InsertTarget? {
         if id >= 100, let strip = StripID(rawValue: id-100) { return .strip(strip) }
         if let bus = BusID(rawValue: id) { return .bus(bus) }

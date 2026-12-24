@@ -91,12 +91,12 @@ struct MacroLibrary: Codable {
 
 enum MacroObject: Equatable { case strip(Int), bus(Int), scene, recorder, button(Int) }
 enum MacroProperty: String, CaseIterable {
-    case a1, a2, a3, a4, a5, b1, b2
+    case a1, a2, a3, a4, a5, b1, b2, b3
     case mute, solo, gain, pan, comp, gate, eqgain1, eqgain2, eqgain3, karaoke, padx, pady
     case eqon = "eq.on", mono, limiter
     case record, play, stop, state
     var bus: BusID? {
-        switch self { case .a1: return .A1; case .a2: return .A2; case .a3: return .A3; case .a4: return .A4; case .a5: return .A5; case .b1: return .B1; case .b2: return .B2; default: return nil }
+        switch self { case .a1: return .A1; case .a2: return .A2; case .a3: return .A3; case .a4: return .A4; case .a5: return .A5; case .b1: return .B1; case .b2: return .B2; case .b3: return .B3; default: return nil }
     }
 }
 enum MacroOperation: Equatable { case set, add, subtract }
@@ -112,8 +112,8 @@ struct MacroScriptError: Error, Equatable { var line: Int; var message: String }
 /// Parses a small Voicemeeter-like language, for example:
 ///   Strip[0].A1 = 1; Strip[3].Mute = toggle; Bus[1].Gain -= 3
 ///   Scene = "Streaming"; Recorder.Record = 1; Button[2].State = 0
-/// Indices follow the visible layout: hardware strips first, then VAIO and AUX;
-/// buses A1...An, then B1 and B2. Separate statements with ';' or new lines.
+/// Indices follow the visible layout: hardware strips first, then VAIO, AUX
+/// (and AUX2 when shown); buses A1...An, then B1, B2 (and B3 when shown). Separate statements with ';' or new lines.
 /// '#' and '//' start comments.
 enum MacroScript {
     static func parse(_ source: String) -> (commands: [MacroCommand], errors: [MacroScriptError]) {
@@ -217,7 +217,7 @@ enum MacroScript {
             let object = make(index)
             let allowed: [MacroProperty]
             switch object {
-            case .strip: allowed = [.a1, .a2, .a3, .a4, .a5, .b1, .b2, .mute, .solo, .gain, .pan, .comp, .gate, .eqgain1, .eqgain2, .eqgain3, .karaoke, .padx, .pady]
+            case .strip: allowed = [.a1, .a2, .a3, .a4, .a5, .b1, .b2, .b3, .mute, .solo, .gain, .pan, .comp, .gate, .eqgain1, .eqgain2, .eqgain3, .karaoke, .padx, .pady]
             case .bus: allowed = [.mute, .gain, .eqon, .mono, .limiter]
             default: allowed = [.state]
             }

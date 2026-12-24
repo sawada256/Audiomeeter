@@ -49,7 +49,7 @@ struct MIDIEvent: Equatable {
     }
 }
 
-/// Pseudo targets; mixer targets reuse InsertTarget ids (buses 0...6, strips 100...106).
+/// Pseudo targets; mixer targets reuse InsertTarget ids (buses 0...7, strips 100...107).
 let midiRecorderTarget = -1
 let midiPluginTarget = -2
 let midiMacroTarget = -3
@@ -57,14 +57,14 @@ let midiSceneTarget = -4
 
 enum MIDIControlParameter: String, Codable, CaseIterable {
     case gain, mute, solo, pan, padX, padY, comp, gate, eqLow, eqMid, eqHigh
-    case routeA1, routeA2, routeA3, routeA4, routeA5, routeB1, routeB2
+    case routeA1, routeA2, routeA3, routeA4, routeA5, routeB1, routeB2, routeB3
     case busEQ, limiter
     case record, play, stop
     case pluginParameter, macroButton, recallScene
 
     var isButton: Bool {
         switch self {
-        case .mute, .solo, .routeA1, .routeA2, .routeA3, .routeA4, .routeA5, .routeB1, .routeB2, .busEQ, .limiter, .record, .play, .stop, .macroButton, .recallScene: return true
+        case .mute, .solo, .routeA1, .routeA2, .routeA3, .routeA4, .routeA5, .routeB1, .routeB2, .routeB3, .busEQ, .limiter, .record, .play, .stop, .macroButton, .recallScene: return true
         default: return false
         }
     }
@@ -108,6 +108,7 @@ enum MIDIControlParameter: String, Codable, CaseIterable {
         case .routeA5: return "→ A5"
         case .routeB1: return "→ B1"
         case .routeB2: return "→ B2"
+        case .routeB3: return "→ B3"
         case .busEQ: return "EQ ON/OFF"
         case .limiter: return "LIMIT ON/OFF"
         case .record: return L10n.text("録音 開始／停止")
@@ -119,7 +120,7 @@ enum MIDIControlParameter: String, Codable, CaseIterable {
         }
     }
     var routedBus: BusID? {
-        switch self { case .routeA1: return .A1; case .routeA2: return .A2; case .routeA3: return .A3; case .routeA4: return .A4; case .routeA5: return .A5; case .routeB1: return .B1; case .routeB2: return .B2; default: return nil }
+        switch self { case .routeA1: return .A1; case .routeA2: return .A2; case .routeA3: return .A3; case .routeA4: return .A4; case .routeA5: return .A5; case .routeB1: return .B1; case .routeB2: return .B2; case .routeB3: return .B3; default: return nil }
     }
     /// Parameters that exist on a target (InsertTarget id, or midiRecorderTarget).
     static func available(for target: Int) -> [Self] {
@@ -131,7 +132,7 @@ enum MIDIControlParameter: String, Codable, CaseIterable {
         default: break
         }
         if target < 100 { return [.gain, .mute, .busEQ, .limiter] }
-        let routes: [Self] = [.routeA1, .routeA2, .routeA3, .routeA4, .routeA5, .routeB1, .routeB2]
+        let routes: [Self] = [.routeA1, .routeA2, .routeA3, .routeA4, .routeA5, .routeB1, .routeB2, .routeB3]
         if let strip = StripID(rawValue: target - 100), strip.isVirtual { return [.gain, .mute, .solo, .pan, .eqLow, .eqMid, .eqHigh] + routes }
         return [.gain, .mute, .solo, .padX, .padY, .comp, .gate] + routes
     }

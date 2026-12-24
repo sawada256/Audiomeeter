@@ -19,6 +19,8 @@ public enum RecordingSource: Int, CaseIterable, Identifiable, Codable {
     case strip5 = 11
     case busA4 = 12
     case busA5 = 13
+    case busB3 = 14
+    case stripAUX2 = 15
 
     public var id: Int { rawValue }
 
@@ -38,6 +40,8 @@ public enum RecordingSource: Int, CaseIterable, Identifiable, Codable {
         case .strip5: return "Hardware In 5"
         case .busA4: return "Master A4"
         case .busA5: return "Master A5"
+        case .busB3: return "Virtual Out B3"
+        case .stripAUX2: return "AUX2"
         }
     }
     var target: InsertTarget {
@@ -49,6 +53,7 @@ public enum RecordingSource: Int, CaseIterable, Identifiable, Codable {
         case .busA5: return .bus(.A5)
         case .busB1: return .bus(.B1)
         case .busB2: return .bus(.B2)
+        case .busB3: return .bus(.B3)
         case .strip1: return .strip(.hardware1)
         case .strip2: return .strip(.hardware2)
         case .strip3: return .strip(.hardware3)
@@ -56,6 +61,7 @@ public enum RecordingSource: Int, CaseIterable, Identifiable, Codable {
         case .strip5: return .strip(.hardware5)
         case .stripVAIO: return .strip(.virtualVAIO)
         case .stripAUX: return .strip(.virtualAUX)
+        case .stripAUX2: return .strip(.virtualAUX2)
         }
     }
 }

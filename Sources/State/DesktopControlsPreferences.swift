@@ -41,8 +41,8 @@ enum MiniMixerCorner: String, Codable, CaseIterable {
     var name: String { switch self { case .topRight: return L10n.text("右上"); case .topLeft: return L10n.text("左上"); case .bottomRight: return L10n.text("右下"); case .bottomLeft: return L10n.text("左下") } }
 }
 enum MiniMixerAppSource: String, Codable, CaseIterable {
-    case automatic, vaio, aux, both
-    var name: String { switch self { case .automatic: return L10n.text("OSの出力先に追従"); case .vaio: return "VAIO"; case .aux: return "AUX"; case .both: return L10n.text("VAIO と AUX") } }
+    case automatic, vaio, aux, aux2, both
+    var name: String { switch self { case .automatic: return L10n.text("OSの出力先に追従"); case .vaio: return "VAIO"; case .aux: return "AUX"; case .aux2: return "AUX2"; case .both: return L10n.text("VAIO と AUX") } }
 }
 struct MiniMixerChannel: Codable, Equatable {
     var fader = false
@@ -69,8 +69,8 @@ struct DesktopControlsPreferences: Codable, Equatable {
         reverseMouseScroll = reverseMouseScroll ?? true
         gainStep = gainStep.isFinite ? min(12, max(0.1, gainStep)) : 1
         overlayOpacity = overlayOpacity.isFinite ? min(1, max(0.15, overlayOpacity)) : 0.9
-        // Bus ids 0...6 (A1-A5, B1, B2) and strip ids 100...106 (IN 1-5, VAIO, AUX).
-        let valid = Set(Array(0...6) + Array(100...106))
+        // Bus ids 0...7 (A1-A5, B1-B3) and strip ids 100...107 (IN 1-5, VAIO, AUX, AUX2).
+        let valid = Set(Array(0...7) + Array(100...107))
         if !valid.contains(mediaTarget) { mediaTarget = 0 }
         hotkeys = Array(hotkeys.filter { valid.contains($0.target) }.prefix(30))
     }

@@ -119,7 +119,7 @@ import CoreAudio
     private var ids: [AudioObjectID] = []
     private var timer: Timer?
     func configure(enabled: Bool, devices: [AudioDeviceInfo]) {
-        let next = enabled ? devices.filter { DedicatedDevice.vaio.union(DedicatedDevice.aux).contains($0.uid) }.map(\.id) : []
+        let next = enabled ? devices.filter { DedicatedDevice.playback.contains($0.uid) }.map(\.id) : []
         guard next != ids else { return }
         stop(); ids = next
         for id in next {
