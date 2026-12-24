@@ -934,6 +934,13 @@ public final class AudiomeeterEngine {
                     let read = inputData.map { StereoAudioBufferIO.read($0, into: buffer, capacity: clampedFrames, channelOffset: setting?.channelOffset ?? 0, leftChannel: setting?.leftChannel, rightChannel: setting?.rightChannel) } ?? 0
                     if read < clampedFrames { buffer.advanced(by: read * 2).update(repeating: 0, count: (clampedFrames - read) * 2) }
                 } else { inputRingBuffers[strip]?.readForPlayback(into: buffer, frameCount: clampedFrames) }
+                // One NaN or Inf from a driver would otherwise stay in every recursive
+                // filter after it (0 * NaN is NaN) and turn each bus the strip feeds
+                // into NaN, which the bus fader then silences for good. The sum is a
+                // cheap vectorised test; the scrub only runs on a bad block.
+                var sum: Float = 0
+                vDSP_sve(buffer, 1, &sum, vDSP_Length(clampedFrames * 2))
+                if !sum.isFinite { for index in 0..<(clampedFrames * 2) where !buffer[index].isFinite { buffer[index] = 0 } }
                 tap.update(from: buffer, count: clampedFrames * 2)
             }
         }
