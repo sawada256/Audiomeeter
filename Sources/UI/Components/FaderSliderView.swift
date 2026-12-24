@@ -1,7 +1,63 @@
 import SwiftUI
 import AppKit
 
-/// Vintage Console Vertical Fader with dB Graduation and Double-click 0dB Reset
+/// Fader, dB scale and level meter of one channel. Input strips and buses use the same
+/// block, so scales, travel and meters line up across the whole mixer.
+struct FaderSection: View {
+    @Binding var gainDB: Float
+    let meters: MixerMeterStore
+    let target: InsertTarget
+    let height: CGFloat
+    /// Bus strips and compact layouts are too narrow for scale numbers.
+    var showsNumbers = true
+    let controls: DesktopControlsPreferences
+    let onMIDILearn: () -> Void
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(alignment: .top, spacing: 3) {
+                FaderSliderView(gainDB: $gainDB, height: height, scrollStep: controls.gainStep,
+                                reverseTrackpadScroll: controls.reverseTrackpadScroll ?? true, reverseMouseScroll: controls.reverseMouseScroll ?? true, onMIDILearn: onMIDILearn)
+                FaderScale(numbers: showsNumbers).frame(width: showsNumbers ? 20 : 7, height: height)
+                LiveVUMeterView(meters: meters, target: target, height: height, width: showsNumbers ? 18 : 15)
+            }
+            VMValueBox(value: Binding(get: { Double(gainDB) }, set: { gainDB = Float($0) }), range: -60...12, step: 0.1, label: L10n.text("フェーダー"),
+                       format: { $0 <= -59.95 ? "−∞ dB" : String(format: "%+.1f dB", $0) }, width: 66)
+        }.frame(maxWidth: .infinity)
+    }
+}
+
+enum FaderTravel {
+    static let minimum: Float = -60, maximum: Float = 12
+    /// Half the cap height: the travel ends where the cap would leave the slot.
+    static let inset: CGFloat = 12
+    static func y(_ db: Float, height: CGFloat) -> CGFloat {
+        let clamped = min(maximum, max(minimum, db.isFinite ? db : minimum))
+        return inset + (1 - CGFloat((clamped - minimum) / (maximum - minimum))) * max(1, height - inset * 2)
+    }
+    static func db(_ y: CGFloat, height: CGFloat) -> Float {
+        let usable = max(1, height - inset * 2)
+        return minimum + (maximum - minimum) * (1 - Float(min(usable, max(0, y - inset)) / usable))
+    }
+}
+
+/// Printed scale beside the fader slot.
+private struct FaderScale: View {
+    let numbers: Bool
+    var body: some View {
+        Canvas { context, size in
+            for db in stride(from: Float(12), through: -60, by: -6) {
+                let y = FaderTravel.y(db, height: size.height), major = [12, 0, -12, -24, -36, -48, -60].contains(Int(db))
+                context.fill(Path(CGRect(x: 0, y: y - 0.5, width: major ? 5 : 3, height: 1)), with: .color(VMTheme.textSecondary.opacity(db == 0 ? 1 : major ? 0.65 : 0.35)))
+                if numbers, major {
+                    let label = Text(db == 0 ? "0" : db > 0 ? "\(Int(db))" : db <= -60 ? "∞" : "\(Int(-db))").font(VMTheme.font(8, .medium, digits: true)).foregroundColor(db == 0 ? VMTheme.textPrimary : VMTheme.textSecondary)
+                    context.draw(label, at: CGPoint(x: 7, y: y), anchor: .leading)
+                }
+            }
+        }.accessibilityHidden(true)
+    }
+}
+
+/// Vertical fader. Double-click: 0 dB; Shift-drag: fine; right-click: MIDI Learn.
 public struct FaderSliderView: View {
     @Binding public var gainDB: Float
     public let height: CGFloat
@@ -11,106 +67,54 @@ public struct FaderSliderView: View {
     /// Right-click "MIDI Learn" for this fader; nil hides the menu.
     let onMIDILearn: (() -> Void)?
 
-    private let minDB: Float = -60.0
-    private let maxDB: Float = 12.0
-    private let zeroDBNorm: CGFloat = 0.833 // ~0dB location (60 / 72 = 0.833)
-
     public init(gainDB: Binding<Float>, height: CGFloat = 180, scrollStep: Double = 1, reverseTrackpadScroll: Bool = true, reverseMouseScroll: Bool = true, onMIDILearn: (() -> Void)? = nil) {
-        self._gainDB = gainDB
-        self.onMIDILearn = onMIDILearn
-        self.height = height
-        self.scrollStep = scrollStep
-        self.reverseTrackpadScroll = reverseTrackpadScroll
-        self.reverseMouseScroll = reverseMouseScroll
+        self._gainDB = gainDB; self.onMIDILearn = onMIDILearn; self.height = height; self.scrollStep = scrollStep
+        self.reverseTrackpadScroll = reverseTrackpadScroll; self.reverseMouseScroll = reverseMouseScroll
     }
-
-    private func dbToOffset(in totalHeight: CGFloat) -> CGFloat {
-        let clamped = max(minDB, min(maxDB, gainDB))
-        let norm = CGFloat((clamped - minDB) / (maxDB - minDB)) // 0.0 (bottom) to 1.0 (top)
-        let usableHeight = totalHeight - 24 // account for knob height
-        return (1.0 - norm) * usableHeight
-    }
-
-    private func offsetToDB(_ offset: CGFloat, in totalHeight: CGFloat) -> Float {
-        let usableHeight = totalHeight - 24
-        let clampedOffset = max(0, min(usableHeight, offset))
-        let norm = 1.0 - Float(clampedOffset / usableHeight)
-        let rawDB = minDB + norm * (maxDB - minDB)
-        return round(rawDB * 10.0) / 10.0
-    }
-
     public var body: some View {
-        VStack(spacing: 4) {
-            GeometryReader { geo in
-                let knobY = dbToOffset(in: geo.size.height) + 12
+        FaderDrawing(gain: gainDB, skin: VMTheme.skin).equatable()
+            .overlay(VerticalFaderInteraction(gain: $gainDB, scrollStep: scrollStep, reverseTrackpad: reverseTrackpadScroll, reverseMouse: reverseMouseScroll, learn: onMIDILearn))
+            .frame(width: 40, height: height)
+    }
+}
 
-                ZStack(alignment: .top) {
-                    // Wide invisible hit area
-                    Rectangle()
-                        .fill(Color.clear)
-                        .contentShape(Rectangle())
-
-                    // Track Background Slot
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(VMTheme.faderTrack)
-                        .frame(width: 8, height: geo.size.height)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3)
-                                .stroke(Color.black, lineWidth: 1)
-                        )
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-
-                    // 0 dB center reference tick
-                    Rectangle()
-                        .fill(VMTheme.textAccent.opacity(0.6))
-                        .frame(width: 20, height: 1.5)
-                        .position(x: geo.size.width / 2, y: (1.0 - zeroDBNorm) * (geo.size.height - 24) + 12)
-
-                    // Fader Cap / Knob
-                    ZStack {
-                        // Knob Body
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(
-                                LinearGradient(
-                                    colors: [VMTheme.faderCapTop, VMTheme.faderCapBottom],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: 36, height: 22)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 3)
-                                    .stroke(Color.white.opacity(0.25), lineWidth: 1)
-                            )
-                            .shadow(color: Color.black.opacity(0.7), radius: 3, y: 2)
-
-                        // Center Neon Accent Line
-                        Rectangle()
-                            .fill(VMTheme.faderCyanLine)
-                            .frame(width: 24, height: 2)
-                            .shadow(color: VMTheme.faderCyanLine, radius: 2)
-                    }
-                    .position(x: geo.size.width / 2, y: knobY)
-                }
-                .contentShape(Rectangle())
-                .overlay(VerticalFaderInteraction(gain: $gainDB, scrollStep: scrollStep, reverseTrackpad: reverseTrackpadScroll, reverseMouse: reverseMouseScroll, learn: onMIDILearn))
+/// Redrawn when the gain changes, not on every AppState change.
+private struct FaderDrawing: View, Equatable {
+    let gain: Float
+    let skin: AppSkin
+    var body: some View {
+        Canvas { context, size in
+            let p = VMTheme.p, x = size.width / 2, y = FaderTravel.y(gain, height: size.height)
+            let slot = CGRect(x: x - 3, y: 3, width: 6, height: size.height - 6)
+            context.fill(Path(roundedRect: slot, cornerRadius: p.corner == 0 ? 0 : 3), with: .color(p.track))
+            context.stroke(Path(roundedRect: slot, cornerRadius: p.corner == 0 ? 0 : 3), with: .color(.black.opacity(p.isLight ? 0.35 : 0.8)), lineWidth: 1)
+            let zero = FaderTravel.y(0, height: size.height)
+            context.fill(Path(CGRect(x: x - 11, y: zero - 0.75, width: 22, height: 1.5)), with: .color((p.fader == .neon ? p.accent : p.textDim).opacity(0.65)))
+            switch p.fader {
+            case .neon:
+                let cap = CGRect(x: x - 17, y: y - 11, width: 34, height: 22)
+                context.fill(Path(roundedRect: cap.offsetBy(dx: 0, dy: 2), cornerRadius: 3), with: .color(.black.opacity(0.5)))
+                context.fill(Path(roundedRect: cap, cornerRadius: 3), with: .linearGradient(Gradient(colors: [p.capTop, p.capBottom]), startPoint: CGPoint(x: x, y: cap.minY), endPoint: CGPoint(x: x, y: cap.maxY)))
+                context.stroke(Path(roundedRect: cap, cornerRadius: 3), with: .color(.white.opacity(0.25)), lineWidth: 1)
+                context.fill(Path(CGRect(x: x - 12, y: y - 1, width: 24, height: 2)), with: .color(p.capLine))
+            case .cap:
+                // Moulded cap: chamfered ends, concave middle, engraved black line.
+                let cap = CGRect(x: x - 12, y: y - 12, width: 24, height: 24)
+                context.fill(Path(roundedRect: cap.offsetBy(dx: 0, dy: 3), cornerRadius: 2), with: .color(.black.opacity(0.5)))
+                context.fill(Path(roundedRect: cap, cornerRadius: 2), with: .linearGradient(Gradient(stops: [
+                    .init(color: p.capTop, location: 0), .init(color: p.capTop, location: 0.2), .init(color: p.capBottom, location: 0.24),
+                    .init(color: p.capBottom, location: 0.45), .init(color: p.capTop, location: 0.76), .init(color: p.capBottom, location: 0.8), .init(color: p.capBottom.opacity(0.9), location: 1)]),
+                    startPoint: CGPoint(x: x, y: cap.minY), endPoint: CGPoint(x: x, y: cap.maxY)))
+                context.stroke(Path(roundedRect: cap, cornerRadius: 2), with: .color(.black.opacity(0.55)), lineWidth: 0.75)
+                context.fill(Path(CGRect(x: cap.minX, y: y - 0.9, width: cap.width, height: 1.8)), with: .color(p.capLine))
+            case .flat:
+                // Flat pointer that reads against the scale on its right.
+                var pointer = Path()
+                pointer.move(to: CGPoint(x: x - 13, y: y - 7)); pointer.addLine(to: CGPoint(x: x + 6, y: y - 7)); pointer.addLine(to: CGPoint(x: x + 14, y: y))
+                pointer.addLine(to: CGPoint(x: x + 6, y: y + 7)); pointer.addLine(to: CGPoint(x: x - 13, y: y + 7)); pointer.closeSubpath()
+                context.fill(pointer, with: .color(p.capTop))
+                context.fill(Path(CGRect(x: x - 10, y: y - 0.75, width: 20, height: 1.5)), with: .color(p.capLine))
             }
-            .frame(width: 44, height: height)
-
-            // dB Numeric readout badge
-            Text(gainDB <= -59.5 ? "-inf dB" : String(format: "%+.1f dB", gainDB))
-                .font(VMTheme.fontDigit)
-                .foregroundColor(gainDB == 0.0 ? VMTheme.textAccent : (gainDB > 0 ? VMTheme.vuYellow : VMTheme.textPrimary))
-                .frame(width: 58, height: 18)
-                .background(Color.black.opacity(0.6))
-                .cornerRadius(2)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 2)
-                        .stroke(VMTheme.panelBorder.opacity(0.5), lineWidth: 1)
-                )
-                .onTapGesture(count: 2) {
-                    self.gainDB = 0.0
-                }
         }
     }
 }
@@ -133,6 +137,8 @@ private struct VerticalFaderInteraction: NSViewRepresentable {
         var changed: ((Float) -> Void)?
         var learn: (() -> Void)?
         private var grabOffset: CGFloat = 0
+        private var fineStart: (y: CGFloat, gain: Float)?
+        private var resetting = false
         override func menu(for event: NSEvent) -> NSMenu? {
             guard learn != nil else { return nil }
             let menu = NSMenu()
@@ -151,32 +157,43 @@ private struct VerticalFaderInteraction: NSViewRepresentable {
         }
         required init?(coder: NSCoder) { fatalError() }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        private var usableHeight: CGFloat { max(1, bounds.height - 24) }
-        private func setGain(_ value: Float) { gain = min(12, max(-60, value)); changed?(gain) }
+        private func setGain(_ value: Float) { gain = min(FaderTravel.maximum, max(FaderTravel.minimum, value)); changed?(gain) }
+        private func y(_ event: NSEvent) -> CGFloat { convert(event.locationInWindow, from: nil).y }
         private func move(_ event: NSEvent) {
-            let y = convert(event.locationInWindow, from: nil).y - grabOffset - 12
-            let value = -60 + 72 * (1 - Float(min(usableHeight, max(0, y)) / usableHeight))
-            setGain(round(value * 10) / 10)
+            let y = y(event)
+            if event.modifierFlags.contains(.shift) {
+                // Fine: a tenth of the travel, from wherever the cap is now.
+                let start = fineStart ?? (y, gain); fineStart = start
+                let perPoint = (FaderTravel.maximum - FaderTravel.minimum) / Float(max(1, bounds.height - FaderTravel.inset * 2))
+                setGain((start.gain - Float(y - start.y) * perPoint * 0.1).rounded(toPlaces: 2)); return
+            }
+            if fineStart != nil { fineStart = nil; grabOffset = y - FaderTravel.y(gain, height: bounds.height) }
+            setGain(FaderTravel.db(y - grabOffset, height: bounds.height).rounded(toPlaces: 1))
         }
         override func mouseDown(with event: NSEvent) {
-            if event.clickCount >= 2 { setGain(0); return }
-            let y = convert(event.locationInWindow, from: nil).y
-            let knobY = (1 - CGFloat((min(12, max(-60, gain)) + 60) / 72)) * usableHeight + 12
+            fineStart = nil
+            resetting = event.clickCount >= 2
+            if resetting { setGain(0); return }
+            let y = y(event), knob = FaderTravel.y(gain, height: bounds.height)
             // Treat the area 26 points above/below the cap's centre as a grab.
             // Preserve the grab offset so a rough click does not jump the gain.
-            grabOffset = abs(y - knobY) <= 26 ? y - knobY : 0
+            grabOffset = abs(y - knob) <= 26 ? y - knob : 0
             move(event)
         }
-        override func mouseDragged(with event: NSEvent) { move(event) }
+        override func mouseDragged(with event: NSEvent) { if !resetting { move(event) } }
         override func scrollWheel(with event: NSEvent) {
             guard event.momentumPhase.isEmpty else { return }
             let delta = event.scrollingDeltaY
             guard delta != 0 else { super.scrollWheel(with: event); return }
             let ticks = event.hasPreciseScrollingDeltas ? Double(delta) / 10 : Double(delta)
             let direction: Double = (event.hasPreciseScrollingDeltas ? reverseTrackpad : reverseMouse) ? -1 : 1
-            setGain(gain + Float(min(4, max(-4, ticks)) * step * direction))
+            setGain(gain + Float(min(4, max(-4, ticks)) * step * direction * (event.modifierFlags.contains(.shift) ? 0.1 : 1)))
         }
         override func accessibilityPerformIncrement() -> Bool { setGain(gain + Float(step)); return true }
         override func accessibilityPerformDecrement() -> Bool { setGain(gain - Float(step)); return true }
     }
+}
+
+extension Float {
+    func rounded(toPlaces places: Int) -> Float { let scale = powf(10, Float(places)); return (self * scale).rounded() / scale }
 }

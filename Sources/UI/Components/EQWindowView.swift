@@ -1,9 +1,9 @@
 import SwiftUI
 
-public struct EQWindowView: View {
+struct EQWindowView: View {
     @ObservedObject var appState: AppState
     let bus: BusID
-    let onClose: () -> Void
+    var onClose: () -> Void = { DialogCenter.shared.close() }
 
     @State private var selectedBandIndex: Int = 0
     @State private var dragConfig: MasterEQConfig?
@@ -43,7 +43,7 @@ public struct EQWindowView: View {
         Color(red: 0.75, green: 0.45, blue: 0.95)  // Band 6 Purple
     ]
 
-    public var body: some View {
+    var body: some View {
         ScrollView(.vertical) {
         VStack(spacing: 0) {
             // Header Bar
@@ -102,7 +102,6 @@ public struct EQWindowView: View {
                     .cornerRadius(4)
                 }
                 .buttonStyle(PlainButtonStyle())
-                .keyboardShortcut(.escape, modifiers: [])
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

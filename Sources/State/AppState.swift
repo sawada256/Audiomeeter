@@ -497,6 +497,9 @@ public final class AppState: ObservableObject {
 
     // MARK: - Device Assignment
 
+    /// Connected device of a bus.
+    func outputDevice(_ bus: BusID) -> AudioDeviceInfo? { buses[bus]?.deviceUID.flatMap { uid in outputDevices.first { $0.uid == uid } } }
+
     /// Keeps the name of each assigned device while it is present, so it can still be
     /// shown after the device is unplugged (settings from older versions have no name).
     private func rememberConnectedDeviceNames() {
@@ -1021,6 +1024,12 @@ extension AppState {
             engineBufferSize = engine.bufferSize
             audioError = error.localizedDescription
         }
+    }
+
+    /// Display only: the audio engine keeps running.
+    func setMeterRefreshRate(_ rate: Double) {
+        guard rate != meterRefreshRate else { return }
+        meterRefreshRate = rate; meterTimer?.invalidate(); startMeterPolling(); saveSettings()
     }
 
     public func rescanDevices() { deviceManager.refreshDevices() }

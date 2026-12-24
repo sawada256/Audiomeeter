@@ -23,7 +23,7 @@ enum AuxiliaryWindows {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = title
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: view.preferredColorScheme(.dark))
+        window.contentView = NSHostingView(rootView: SkinnedWindow(content: view))
         if let frame = frames[kind] { window.setFrame(frame, display: false) } else { window.center() }
         windows[kind] = window
         // A closed window used to keep its SwiftUI tree alive: it kept observing
@@ -46,6 +46,19 @@ enum AuxiliaryWindows {
     static func closeAll() { for window in windows.values { window.close() }; windows.removeAll() }
 }
 
+/// Rebuilds a tool window when the skin or language changes.
+private struct SkinnedWindow: View {
+    let content: AnyView
+    @ObservedObject private var theme = ThemeStore.shared
+    @ObservedObject private var localization = LocalizationStore.shared
+    var body: some View {
+        content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .font(VMTheme.fontBody).foregroundStyle(VMTheme.textPrimary).toggleStyle(.vm).buttonStyle(.vm)
+            .background(VMTheme.panelBackground).preferredColorScheme(VMTheme.colorScheme)
+            .id("\(theme.skin.rawValue)-\(localization.language)")
+    }
+}
+
 enum InsertBypassUI {
     static func help(_ slot: InsertConfig) -> String {
         let state: String
@@ -58,34 +71,42 @@ enum InsertBypassUI {
     }
 }
 
+extension MacroColor {
+    var name: String {
+        switch self {
+        case .blue: return L10n.text("青"); case .green: return L10n.text("緑"); case .orange: return L10n.text("橙")
+        case .red: return L10n.text("赤"); case .purple: return L10n.text("紫"); case .gray: return L10n.text("灰")
+        }
+    }
+}
+
 // MARK: - Routing matrix
 
 struct RoutingMatrixView: View {
     @ObservedObject var state: AppState
-    @ObservedObject private var localization = LocalizationStore.shared
     var body: some View {
         let buses = state.visibleBuses
         ScrollView([.horizontal, .vertical]) {
             Grid(alignment: .center, horizontalSpacing: 6, verticalSpacing: 6) {
                 GridRow {
-                    Text(L10n.text("入力 ＼ 出力")).font(.caption).foregroundStyle(.secondary).gridColumnAlignment(.leading)
+                    Text(L10n.text("入力 ＼ 出力")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary).gridColumnAlignment(.leading)
                     ForEach(buses) { bus in
                         VStack(spacing: 1) {
-                            Text(bus.name).font(.system(size: 11, weight: .bold, design: .monospaced))
-                            Text(state.outputDevices.first { $0.uid == state.buses[bus]?.deviceUID }?.name ?? "—").font(.system(size: 8)).lineLimit(1).frame(width: 64)
-                        }.foregroundStyle(bus.isPhysical ? VMTheme.ledAActive : VMTheme.ledBActive)
+                            Text(bus.name).font(VMTheme.font(12, .bold))
+                            Text(state.outputDevices.first { $0.uid == state.buses[bus]?.deviceUID }?.name ?? "—").font(VMTheme.font(9.5)).lineLimit(1).frame(width: 64)
+                        }.foregroundStyle(VMTheme.busText(bus))
                     }
-                    Text("Mute").font(.caption)
+                    Text("Mute").font(VMTheme.fontNote)
                 }
                 ForEach(state.visibleStrips) { strip in
                     GridRow {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(strip.shortName).font(.system(size: 11, weight: .bold, design: .monospaced))
-                            Text(state.inputDevices.first { $0.uid == state.strips[strip]?.deviceUID }?.name ?? "—").font(.system(size: 8)).lineLimit(1).frame(width: 110, alignment: .leading)
+                            Text(strip.shortName).font(VMTheme.font(12, .bold))
+                            Text(state.inputDevices.first { $0.uid == state.strips[strip]?.deviceUID }?.name ?? "—").font(VMTheme.font(9.5)).lineLimit(1).frame(width: 110, alignment: .leading)
                         }
                         ForEach(buses) { bus in
                             let on = state.strips[strip]?.routing[bus] ?? false
-                            LEDButton(label: on ? "●" : "", isActive: on, activeColor: bus.isPhysical ? VMTheme.ledAActive : VMTheme.ledBActive) {
+                            LEDButton(label: on ? "●" : "", isActive: on, activeColor: VMTheme.bus(bus)) {
                                 state.toggleRouting(strip: strip, bus: bus)
                             }.frame(width: 44)
                         }
@@ -93,17 +114,15 @@ struct RoutingMatrixView: View {
                     }
                 }
                 GridRow {
-                    Text(L10n.text("レコーダー再生")).font(.system(size: 11, weight: .bold, design: .monospaced))
+                    Text(L10n.text("レコーダー再生")).font(VMTheme.font(12, .bold))
                     ForEach(buses) { bus in
                         let on = state.recorderPlayer.playbackRouting[bus] ?? false
-                        LEDButton(label: on ? "●" : "", isActive: on, activeColor: VMTheme.textAccent) { state.recorderPlayer.playbackRouting[bus] = !on }.frame(width: 44)
+                        LEDButton(label: on ? "●" : "", isActive: on, activeColor: VMTheme.on) { state.recorderPlayer.playbackRouting[bus] = !on }.frame(width: 44)
                     }
                     Text("")
                 }
             }.padding(16)
         }
-        .id(localization.language)
-        .background(VMTheme.consoleBg)
     }
 }
 
@@ -127,37 +146,36 @@ struct DiagnosticsView: View {
                     metric(L10n.text("A1出力の機器遅延"), ms(report.masterLatency), warn: false)
                     metric(L10n.text("録音の欠落"), "\(report.recordingDroppedFrames)", warn: report.recordingDroppedFrames > 0)
                     metric(L10n.text("再生の途切れ"), "\(report.playbackUnderruns)", warn: report.playbackUnderruns > 0)
-                    if report.usingFallbackClock { Text(L10n.text("A1未設定: 内部タイマーで動作中")).foregroundStyle(.orange) }
+                    if report.usingFallbackClock { Text(L10n.text("A1未設定: 内部タイマーで動作中")).foregroundStyle(VMTheme.warning) }
                 }
-                Text(L10n.text("入力")).font(.headline)
+                Text(L10n.text("入力")).font(VMTheme.font(13, .bold))
                 pathTable(report.inputs)
-                Text(L10n.text("出力")).font(.headline)
+                Text(L10n.text("出力")).font(VMTheme.font(13, .bold))
                 pathTable(report.outputs)
-                Text(L10n.text("プラグイン")).font(.headline)
-                if report.plugins.isEmpty { Text(L10n.text("インサートなし")).foregroundStyle(.secondary) }
+                Text(L10n.text("プラグイン")).font(VMTheme.font(13, .bold))
+                if report.plugins.isEmpty { Text(L10n.text("インサートなし")).foregroundStyle(VMTheme.textSecondary) }
                 ForEach(report.plugins) { plugin in
                     HStack {
                         Text("\(plugin.target) · \(plugin.name)").frame(width: 220, alignment: .leading).lineLimit(1)
                         Text(ms(plugin.latency)).frame(width: 150, alignment: .leading)
                         Text(String(format: "%.0f µs", plugin.renderMicros)).frame(width: 70, alignment: .trailing)
-                        Text(L10n.text("遅延 {0}", [String(plugin.lateBlocks)])).frame(width: 80, alignment: .trailing).foregroundStyle(plugin.lateBlocks > 0 ? .orange : .secondary)
+                        Text(L10n.text("遅延 {0}", [String(plugin.lateBlocks)])).frame(width: 80, alignment: .trailing).foregroundStyle(plugin.lateBlocks > 0 ? VMTheme.warning : VMTheme.textSecondary)
                         Text(L10n.text("再起動 {0}", [String(plugin.restarts)])).frame(width: 80, alignment: .trailing)
-                        Text(plugin.status).foregroundStyle(.orange).lineLimit(1)
-                    }.font(.caption.monospaced())
+                        Text(plugin.status).foregroundStyle(VMTheme.warning).lineLimit(1)
+                    }.font(VMTheme.font(11, .medium, digits: true))
                 }
                 Text(L10n.text("経路の遅延はプラグイン・プロセス通信・同期ディレイの合計です。機器と独立クロック間のリング（各3ブロック程度）は含みません。直結＝A1と同じ機器で、リングとクロック補正を通りません。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
                 Button(L10n.text("最大値をリセット")) { report = state.diagnostics(resetPeak: true) }
             }.padding(16)
         }
-        .background(VMTheme.consoleBg)
         .onAppear { report = state.diagnostics(resetPeak: false) }
         .onReceive(timer) { _ in report = state.diagnostics(resetPeak: false) }
     }
     private func metric(_ title: String, _ value: String, warn: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.system(.body, design: .monospaced)).foregroundStyle(warn ? .orange : .primary)
+            Text(title).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
+            Text(value).font(VMTheme.font(13, .semibold, digits: true)).foregroundStyle(warn ? VMTheme.warning : VMTheme.textPrimary)
         }
     }
     private func modeName(_ mode: EngineDiagnostics.PathMode) -> String {
@@ -179,17 +197,17 @@ struct DiagnosticsView: View {
                 Text(L10n.text("不足")).frame(width: 60, alignment: .trailing)
                 Text(L10n.text("溢れ")).frame(width: 60, alignment: .trailing)
                 Text(L10n.text("経路の遅延")).frame(width: 170, alignment: .trailing)
-            }.font(.caption).foregroundStyle(.secondary)
+            }.font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
             ForEach(paths) { path in
                 HStack {
                     Text(path.name).frame(width: 50, alignment: .leading)
                     Text(modeName(path.mode)).frame(width: 110, alignment: .leading)
                     Text(path.mode == .ring ? String(format: "%.0f %%", path.fill * 100) : "—").frame(width: 60, alignment: .trailing)
                     Text(path.mode == .ring ? String(format: "%+.0f", path.correctionPPM) : "—").frame(width: 70, alignment: .trailing)
-                    Text("\(path.underruns)").frame(width: 60, alignment: .trailing).foregroundStyle(path.underruns > 0 ? .orange : .primary)
-                    Text("\(path.overflows)").frame(width: 60, alignment: .trailing).foregroundStyle(path.overflows > 0 ? .orange : .primary)
+                    Text("\(path.underruns)").frame(width: 60, alignment: .trailing).foregroundStyle(path.underruns > 0 ? VMTheme.warning : VMTheme.textPrimary)
+                    Text("\(path.overflows)").frame(width: 60, alignment: .trailing).foregroundStyle(path.overflows > 0 ? VMTheme.warning : VMTheme.textPrimary)
                     Text(ms(path.latency)).frame(width: 170, alignment: .trailing)
-                }.font(.caption.monospaced())
+                }.font(VMTheme.font(11, .medium, digits: true))
             }
         }
     }
@@ -199,7 +217,6 @@ struct DiagnosticsView: View {
 
 struct MacroButtonsView: View {
     @ObservedObject var state: AppState
-    @ObservedObject private var localization = LocalizationStore.shared
     @State private var editing: UUID?
     @State private var newSceneName = ""
     private let columns = [GridItem(.adaptive(minimum: 120, maximum: 160), spacing: 8)]
@@ -208,7 +225,7 @@ struct MacroButtonsView: View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(L10n.text("マクロボタン")).font(.headline)
+                    Text(L10n.text("マクロボタン")).font(VMTheme.font(13, .bold))
                     Spacer()
                     Button(L10n.text("＋ ボタン")) { state.addMacroButton() }.disabled(state.macroButtons.count >= 64)
                 }
@@ -221,14 +238,14 @@ struct MacroButtonsView: View {
                     MacroEditor(state: state, id: id) { editing = nil }
                 } else {
                     Text(L10n.text("右クリックで編集。スクリプト例: Strip[0].A1 = 1; Strip[3].Mute = toggle; Bus[1].Gain -= 3; Scene = \"配信\"。番号は表示中の並び（ハードウェア入力→VAIO→AUX、A1〜→B1→B2）で0から数えます。"))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
                 }
             }.padding(14).frame(minWidth: 560)
-            Divider()
+            Rectangle().fill(VMTheme.panelBorder).frame(width: 1)
             VStack(alignment: .leading, spacing: 10) {
-                Text(L10n.text("シーン")).font(.headline)
+                Text(L10n.text("シーン")).font(VMTheme.font(13, .bold))
                 HStack {
-                    TextField(L10n.text("新しいシーン名"), text: $newSceneName)
+                    VMTextField(prompt: L10n.text("新しいシーン名"), text: $newSceneName)
                     Button(L10n.text("現在の状態を保存")) { state.saveScene(name: newSceneName); newSceneName = "" }
                 }
                 ScrollView {
@@ -241,17 +258,15 @@ struct MacroButtonsView: View {
                     Button(L10n.text("読み込み…")) { state.importMacroLibrary() }
                 }
                 Text(L10n.text("シーンはルーティング・音量・EQ等をまとめて保存し、ボタン・MIDI・マクロ（Scene = \"名前\"）から呼び出せます。デバイスとチャンネル割り当ては変更しません。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
             }.padding(14).frame(minWidth: 400)
         }
-        .id(localization.language)
-        .background(VMTheme.consoleBg)
     }
 
     private func color(_ color: MacroColor) -> Color {
         switch color {
-        case .blue: return .blue; case .green: return .green; case .orange: return .orange
-        case .red: return .red; case .purple: return .purple; case .gray: return .gray
+        case .blue: return SkinPalette.hex(0x5b9dff); case .green: return SkinPalette.hex(0x6cc46a); case .orange: return SkinPalette.hex(0xf2a03d)
+        case .red: return SkinPalette.hex(0xe85a4a); case .purple: return SkinPalette.hex(0xb388e8); case .gray: return SkinPalette.hex(0xa8adb3)
         }
     }
     private func macroTile(_ button: MacroButton) -> some View {
@@ -266,8 +281,8 @@ struct MacroButtonsView: View {
         let active = state.activeSceneID == scene.id
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                TextField("", text: Binding(get: { scene.name }, set: { name in state.updateScene(scene.id) { $0.name = name } })).font(.body.bold())
-                Button(L10n.text("呼出")) { state.recallScene(scene.id) }.buttonStyle(.borderedProminent).tint(active ? .orange : .accentColor)
+                VMTextField(prompt: "", text: Binding(get: { scene.name }, set: { name in state.updateScene(scene.id) { $0.name = name } }))
+                Button(L10n.text("呼出")) { state.recallScene(scene.id) }.buttonStyle(active ? .vmPrimary : .vm)
                 Button(L10n.text("上書き")) { state.saveScene(name: scene.name, replacing: scene.id) }
                 Button { state.deleteScene(scene.id) } label: { Image(systemName: "trash") }
             }
@@ -278,14 +293,15 @@ struct MacroButtonsView: View {
                 scopeToggle(scene, "EQ", \.eq)
                 scopeToggle(scene, L10n.text("ダイナミクス等"), \.dynamics)
                 scopeToggle(scene, "INSERT", \.inserts)
-            }.font(.caption)
+            }
         }
         .padding(8)
-        .background(active ? Color.orange.opacity(0.15) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        .background(VMTheme.panelBackgroundDark, in: VMTheme.shape)
+        .overlay(VMTheme.shape.strokeBorder(active ? VMTheme.textAccent : VMTheme.panelBorder, lineWidth: 1))
     }
     private func scopeToggle(_ scene: MixerScene, _ title: String, _ key: WritableKeyPath<SceneScope, Bool>) -> some View {
         Toggle(title, isOn: Binding(get: { scene.scope[keyPath: key] }, set: { value in state.updateScene(scene.id) { $0.scope[keyPath: key] = value } }))
-            .toggleStyle(.checkbox).fixedSize()
+            .fixedSize()
     }
 }
 
@@ -299,11 +315,12 @@ private struct MacroPad: NSViewRepresentable {
     func updateNSView(_ view: Pad, context: Context) {
         view.down = down; view.up = up; view.edit = edit
         let base = NSColor(color)
-        view.layer?.backgroundColor = (lit ? base : base.withAlphaComponent(0.22)).cgColor
-        view.layer?.borderColor = (selected ? NSColor.white : base).cgColor
+        view.layer?.cornerRadius = VMTheme.panelCorner
+        view.layer?.backgroundColor = (lit ? base : base.withAlphaComponent(VMTheme.p.isLight ? 0.4 : 0.22)).cgColor
+        view.layer?.borderColor = (selected ? NSColor(theme: VMTheme.textPrimary) : base).cgColor
         view.layer?.borderWidth = selected ? 2 : 1
         view.label.attributedStringValue = NSAttributedString(string: title + (subtitle.isEmpty ? "" : "\n" + subtitle), attributes: [
-            .font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: lit ? NSColor.black : NSColor.white])
+            .font: VMTheme.nsFont(12, .bold), .foregroundColor: lit ? NSColor.black : NSColor(theme: VMTheme.textPrimary)])
         view.setAccessibilityLabel(title); view.setAccessibilityValue(lit ? "ON" : "OFF")
     }
     final class Pad: NSView {
@@ -311,7 +328,7 @@ private struct MacroPad: NSViewRepresentable {
         let label = NSTextField(labelWithString: "")
         override init(frame: NSRect) {
             super.init(frame: frame)
-            wantsLayer = true; layer?.cornerRadius = 6
+            wantsLayer = true
             label.alignment = .center; label.maximumNumberOfLines = 2; label.translatesAutoresizingMaskIntoConstraints = false
             addSubview(label)
             NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: centerXAnchor), label.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -338,25 +355,22 @@ private struct MacroEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                TextField(L10n.text("名前"), text: binding(\.name)).frame(width: 140)
-                Picker("", selection: binding(\.mode)) { ForEach(MacroButtonMode.allCases, id: \.self) { Text($0.name).tag($0) } }.labelsHidden().frame(width: 150)
-                Picker("", selection: binding(\.color)) { ForEach(MacroColor.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 80)
+                VMTextField(prompt: L10n.text("名前"), text: binding(\.name)).frame(width: 150)
+                VMPicker(L10n.text("動作"), selection: binding(\.mode), options: MacroButtonMode.allCases.map { ($0, $0.name) }, width: 150)
+                VMPicker(L10n.text("色"), selection: binding(\.color), options: MacroColor.allCases.map { ($0, $0.name) }, width: 90)
                 Spacer(minLength: 0)
                 Button { state.moveMacroButton(id, by: -1) } label: { Image(systemName: "arrow.left") }
                 Button { state.moveMacroButton(id, by: 1) } label: { Image(systemName: "arrow.right") }
-                Button(role: .destructive) { state.deleteMacroButton(id); close() } label: { Image(systemName: "trash") }
+                Button { state.deleteMacroButton(id); close() } label: { Image(systemName: "trash") }.foregroundStyle(VMTheme.danger)
                 Button(L10n.text("閉じる"), action: close)
             }
             HStack {
-                Text(L10n.text("グループ")).font(.caption)
-                Picker("", selection: Binding(get: { button.group ?? 0 }, set: { value in state.updateMacroButton(id) { $0.group = value == 0 ? nil : value } })) {
-                    Text(L10n.text("なし")).tag(0)
-                    ForEach(1...8, id: \.self) { Text("G\($0)").tag($0) }
-                }.labelsHidden().frame(width: 80).disabled(button.mode != .toggle)
-                Text(L10n.text("キー")).font(.caption)
+                Text(L10n.text("グループ")).font(VMTheme.fontNote)
+                VMPicker(L10n.text("グループ"), selection: Binding(get: { button.group ?? 0 }, set: { value in state.updateMacroButton(id) { $0.group = value == 0 ? nil : value } }), options: [(0, L10n.text("なし"))] + (1...8).map { ($0, "G\($0)") }, width: 90).disabled(button.mode != .toggle)
+                Text(L10n.text("キー")).font(VMTheme.fontNote)
                 ShortcutRecorder(shortcut: binding(\.shortcut)).frame(width: 130, height: 24)
                 Spacer(minLength: 0)
-            }.font(.caption)
+            }.font(VMTheme.fontNote)
             HStack {
                 Button(L10n.text("MIDI Learn")) {
                     var mapping = MIDIMapping(target: midiMacroTarget, parameter: .macroButton); mapping.macroID = id
@@ -368,20 +382,20 @@ private struct MacroEditor: View {
                     state.updateMacroButton(id) { $0.onScript = "Scene = \"\(name)\"" }
                 }
                 Spacer(minLength: 0)
-            }.font(.caption)
-            Text(button.mode == .push ? L10n.text("押したとき") : L10n.text("ONにしたとき")).font(.caption)
+            }.font(VMTheme.fontNote)
+            Text(button.mode == .push ? L10n.text("押したとき") : L10n.text("ONにしたとき")).font(VMTheme.fontNote)
             TextEditor(text: binding(\.onScript)).font(.system(size: 11, design: .monospaced)).frame(height: 60)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.4)))
+                .scrollContentBackground(.hidden).background(VMTheme.grooveDark).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
             if button.mode != .push {
-                Text(L10n.text("OFFにしたとき")).font(.caption)
+                Text(L10n.text("OFFにしたとき")).font(VMTheme.fontNote)
                 TextEditor(text: binding(\.offScript)).font(.system(size: 11, design: .monospaced)).frame(height: 44)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.4)))
+                    .scrollContentBackground(.hidden).background(VMTheme.grooveDark).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
             }
             let errors = MacroScript.parse(button.onScript).errors + MacroScript.parse(button.offScript).errors
             if let first = errors.first {
-                Text(L10n.text("{0}行目: {1}", [String(first.line), first.message])).font(.caption).foregroundStyle(.orange)
+                Text(L10n.text("{0}行目: {1}", [String(first.line), first.message])).font(VMTheme.fontNote).foregroundStyle(VMTheme.warning)
             }
         }
-        .padding(8).background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+        .padding(8).background(VMTheme.panelBackgroundDark, in: VMTheme.shape)
     }
 }

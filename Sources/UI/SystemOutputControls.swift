@@ -7,35 +7,21 @@ struct SystemOutputControl: View {
     var body: some View {
         let current = appState.outputDevices.first { $0.id == appState.systemOutputDeviceID }
         HStack(spacing: 4) {
-            Menu {
+            VMMenu {
                 ForEach(appState.systemOutputChoices) { device in
-                    Button {
-                        appState.setSystemOutput(device)
-                    } label: {
+                    Button { appState.setSystemOutput(device) } label: {
                         if device.id == appState.systemOutputDeviceID { Label(device.name, systemImage: "checkmark") } else { Text(device.name) }
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "speaker.wave.2.fill")
-                    Text(L10n.text("Mac出力: {0}", [current?.name ?? "—"])).lineLimit(1).truncationMode(.tail)
-                }
-                .font(VMTheme.fontDigit).foregroundColor(VMTheme.textPrimary)
+                // Long device names truncate instead of pushing the VAIO button onto two lines.
+                VMMenuLabel(text: L10n.text("Mac出力: {0}", [current?.name ?? "—"]), systemImage: "speaker.wave.2.fill", font: VMTheme.font(11, .semibold))
             }
-            // Long device names truncate instead of pushing the VAIO button onto two lines.
-            .menuStyle(.borderlessButton).frame(maxWidth: 220, alignment: .leading)
+            .frame(minWidth: 120, idealWidth: 230, maxWidth: 230)
             .help(L10n.text("アプリの音の出力先（コントロールセンターの「サウンド」と同じ設定）"))
-            Button { appState.toggleSystemOutputVAIO() } label: {
-                Text("→ VAIO").font(VMTheme.fontDigit).lineLimit(1).fixedSize()
-                    .foregroundColor(appState.systemOutputIsVAIO ? .black : VMTheme.textAccent)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(appState.systemOutputIsVAIO ? VMTheme.textAccent : Color.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 3))
-            }
-            .buttonStyle(.plain).fixedSize()
-            .help(appState.systemOutputIsVAIO ? L10n.text("もう一度押すと直前の出力先に戻します") : L10n.text("Macの出力先をAudiomeeter VAIOにします"))
+            LEDButton(label: "→ VAIO", isActive: appState.systemOutputIsVAIO, activeColor: VMTheme.on, height: 22) { appState.toggleSystemOutputVAIO() }.frame(width: 62)
+                .help(appState.systemOutputIsVAIO ? L10n.text("もう一度押すと直前の出力先に戻します") : L10n.text("Macの出力先をAudiomeeter VAIOにします"))
         }
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(Color.black.opacity(0.4)).cornerRadius(3)
     }
 }
 
@@ -44,27 +30,29 @@ struct SystemOutputControl: View {
 struct DeviceVolumeBar: View {
     @ObservedObject var appState: AppState
     let bus: BusID
+    private func note(_ text: String, _ help: String) -> some View {
+        Text(text).font(VMTheme.font(8.5)).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(VMTheme.textSecondary).help(help)
+    }
     var body: some View {
         if bus.isPhysical, let state = appState.busDeviceVolumes[bus] {
             // A driver may report anything; Int(_:) traps on NaN and infinity.
             if let volume = state.volume.map({ $0.isFinite ? $0 : 0 }) {
-                HStack(spacing: 2) {
+                let silent = state.muted == true || volume < 0.01
+                HStack(spacing: 1) {
                     Button { appState.toggleBusDeviceMute(bus) } label: {
                         Image(systemName: state.muted == true ? "speaker.slash.fill" : volume < 0.01 ? "speaker.fill" : "speaker.wave.1.fill")
-                            .font(.system(size: 8)).foregroundColor(state.muted == true || volume < 0.01 ? VMTheme.ledMuteActive : VMTheme.textSecondary)
-                    }.buttonStyle(.plain).disabled(state.muted == nil)
-                    Slider(value: Binding(get: { Double(volume) }, set: { appState.setBusDeviceVolume(bus, Float($0)) }), in: 0...1)
-                        .controlSize(.mini)
-                    Text("\(Int((volume * 100).rounded()))").font(.system(size: 7, design: .monospaced)).foregroundColor(VMTheme.textSecondary).frame(width: 16)
+                            .font(.system(size: 9)).foregroundStyle(silent ? VMTheme.danger : VMTheme.textSecondary).frame(width: 13, height: 18).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(state.muted == nil).accessibilityLabel(L10n.text("デバイスのミュート"))
+                    VMSlider(value: Binding(get: { Double(volume) }, set: { appState.setBusDeviceVolume(bus, Float($0)) }), range: 0...1, neutral: 1, step: 0.01,
+                             label: L10n.text("デバイス音量"), text: "\(Int((volume * 100).rounded()))%", tint: silent ? VMTheme.textSecondary : nil)
+                    Text("\(Int((volume * 100).rounded()))").font(VMTheme.font(8.5, .semibold, digits: true)).foregroundStyle(VMTheme.textSecondary).frame(width: 18, alignment: .trailing)
                 }
                 .help(L10n.text("Macの出力音量（このデバイスでの最終的な音量）。0%やミュートだとAudiomeeterの音も聞こえません。"))
             } else {
-                Text(L10n.text("OS音量なし")).font(.system(size: 7)).foregroundColor(VMTheme.textSecondary)
-                    .help(L10n.text("このデバイスにはmacOSの音量コントロールがありません。音量はフェーダーで調整します。"))
+                note(L10n.text("OS音量なし"), L10n.text("このデバイスにはmacOSの音量コントロールがありません。音量はフェーダーで調整します。"))
             }
         } else if bus.isVirtual {
-            Text(L10n.text("フェーダーで調整")).font(.system(size: 7)).foregroundColor(VMTheme.textSecondary)
-                .help(L10n.text("B1/B2のOS音量はVAIO/AUXと共通の設定で、通常は100%に維持されます。音量はB1/B2のフェーダーで調整してください。"))
+            note(L10n.text("フェーダーで調整"), L10n.text("B1/B2のOS音量はVAIO/AUXと共通の設定で、通常は100%に維持されます。音量はB1/B2のフェーダーで調整してください。"))
         } else {
             Color.clear
         }

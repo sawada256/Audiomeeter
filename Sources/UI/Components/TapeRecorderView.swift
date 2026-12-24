@@ -1,356 +1,156 @@
 import SwiftUI
 import AppKit
 
-public struct TapeRecorderView: View {
+/// Recorder and player deck: tape window, transport, source and format, file position,
+/// and the buses the player feeds.
+struct TapeRecorderView: View {
     @ObservedObject var appState: AppState
-    @ObservedObject var recorderPlayer: AudioRecorderPlayer
+    @ObservedObject var recorder: AudioRecorderPlayer
+    /// Position while the seek slider is held. The file is only sought on release:
+    /// seeking restarts the disk reader, which must not happen for every mouse move.
+    @State private var scrub: Double?
 
+    init(appState: AppState) { self.appState = appState; recorder = appState.recorderPlayer }
 
-    public init(appState: AppState) {
-        self.appState = appState
-        self.recorderPlayer = appState.recorderPlayer
-    }
-
-    public var body: some View {
-        VStack(spacing: 6) {
-            if let error = recorderPlayer.recordingError {
-                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 14) {
+                tape
+                VStack(alignment: .leading, spacing: 6) { transport; formats }.fixedSize()
+                VStack(spacing: 6) { file; seek }.frame(minWidth: 180)
+                playTo
             }
-            // Header Bar
-            HStack {
-                Text(L10n.text("INTEGRATED RECORDER & PLAYER"))
-                    .font(VMTheme.fontSection)
-                    .foregroundColor(VMTheme.textPrimary)
-
-                Spacer()
-
-                Button {
-                    if let url = recorderPlayer.currentRecordingURL, FileManager.default.fileExists(atPath: url.path) {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    } else {
-                        let folder = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first!.appendingPathComponent("AudiomeeterRecordings", isDirectory: true)
-                        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(folder)
-                    }
-                } label: {
-                    Label(L10n.text("録音をFinderで表示"), systemImage: "folder.badge.magnifyingglass")
-                        .font(VMTheme.fontSmallBold)
-                }.buttonStyle(.plain).foregroundColor(VMTheme.textSecondary)
-                    .help(L10n.text("直近の録音をFinderで選択。録音がない場合は保存フォルダを開きます"))
-
-                // File Open Button
-                Button(action: openAudioFileDialog) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 10))
-                        Text(L10n.text("LOAD FILE"))
-                            .font(VMTheme.fontSmallBold)
-                    }
-                    .foregroundColor(VMTheme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(VMTheme.panelBackgroundDark)
-                    .cornerRadius(3)
-                }
-                .buttonStyle(PlainButtonStyle())
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 4)
-
-            // Cassette Tape Window & Transport
-            HStack(spacing: 12) {
-                // Cassette Deck Graphic
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color(red: 0.12, green: 0.14, blue: 0.18))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(VMTheme.panelBorder, lineWidth: 1)
-                        )
-
-                    // Tape Center Cutout
-                    HStack(spacing: 30) {
-                        // Left Reel
-                        TapeReelView(isSpinning: recorderPlayer.isPlaying || recorderPlayer.isRecording)
-
-                        // Center Window with Tape Counter
-                        VStack(spacing: 2) {
-                            Text(formatTime(recorderPlayer.isRecording ? recorderPlayer.recordedDuration : recorderPlayer.currentTime))
-                                .font(.system(size: 16, weight: .bold, design: .monospaced))
-                                .foregroundColor(recorderPlayer.isRecording ? Color.red : (recorderPlayer.isPlaying ? VMTheme.faderCyanLine : Color.gray))
-                                .shadow(color: recorderPlayer.isRecording ? Color.red.opacity(0.8) : (recorderPlayer.isPlaying ? VMTheme.faderCyanLine.opacity(0.8) : Color.clear), radius: 4)
-
-                            Text(recorderPlayer.isRecording ? L10n.text("● RECORDING") : (recorderPlayer.isPlaying ? L10n.text("▶ PLAYING") : (recorderPlayer.isPaused ? L10n.text("❚❚ PAUSED") : L10n.text("■ STOPPED"))))
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundColor(recorderPlayer.isRecording ? Color.red : (recorderPlayer.isPlaying ? VMTheme.faderCyanLine : Color.gray))
-                        }
-                        .frame(width: 100)
-
-                        // Right Reel
-                        TapeReelView(isSpinning: recorderPlayer.isPlaying || recorderPlayer.isRecording)
-                    }
-                }
-                .frame(width: 250, height: 60)
-
-                // Transport Buttons & Format Settings
-                VStack(spacing: 6) {
-                    // Transport Buttons Row
-                    HStack(spacing: 6) {
-                        // RECORD Button
-                        Button(action: {
-                            if recorderPlayer.isRecording {
-                                Task { @MainActor in await recorderPlayer.finishRecording() }
-                            } else {
-                                _ = recorderPlayer.startRecording(sampleRate: appState.engineSampleRate)
-                            }
-                        }) {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(recorderPlayer.isRecording ? Color.white : Color.red)
-                                    .frame(width: 8, height: 8)
-                                Text(L10n.text("REC"))
-                                    .font(.system(size: 10, weight: .bold))
-                            }
-                            .foregroundColor(recorderPlayer.isRecording ? Color.white : Color.red)
-                            .frame(width: 52, height: 24)
-                            .background(recorderPlayer.isRecording ? Color.red : Color.red.opacity(0.2))
-                            .cornerRadius(3)
-                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.red, lineWidth: 1))
-                            .shadow(color: recorderPlayer.isRecording ? Color.red : Color.clear, radius: 4)
-                        }
-                        .buttonStyle(PlainButtonStyle())
-
-                        // PLAY Button
-                        Button(action: {
-                            recorderPlayer.play()
-                        }) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(recorderPlayer.isPlaying ? Color.black : VMTheme.accentGreen)
-                                .frame(width: 32, height: 24)
-                                .background(recorderPlayer.isPlaying ? VMTheme.accentGreen : VMTheme.panelBackgroundDark)
-                                .cornerRadius(3)
-                                .overlay(RoundedRectangle(cornerRadius: 3).stroke(VMTheme.accentGreen.opacity(0.6), lineWidth: 1))
-                        }
-                        .buttonStyle(PlainButtonStyle())
-
-                        // PAUSE Button
-                        Button(action: {
-                            recorderPlayer.pause()
-                        }) {
-                            Image(systemName: "pause.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(recorderPlayer.isPaused ? Color.black : VMTheme.vuYellow)
-                                .frame(width: 32, height: 24)
-                                .background(recorderPlayer.isPaused ? VMTheme.vuYellow : VMTheme.panelBackgroundDark)
-                                .cornerRadius(3)
-                                .overlay(RoundedRectangle(cornerRadius: 3).stroke(VMTheme.vuYellow.opacity(0.6), lineWidth: 1))
-                        }
-                        .buttonStyle(PlainButtonStyle())
-
-                        // STOP Button
-                        Button(action: {
-                            if recorderPlayer.isRecording {
-                                Task { @MainActor in await recorderPlayer.finishRecording() }
-                            }
-                            recorderPlayer.stopPlayback()
-                        }) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(Color.gray)
-                                .frame(width: 32, height: 24)
-                                .background(VMTheme.panelBackgroundDark)
-                                .cornerRadius(3)
-                                .overlay(RoundedRectangle(cornerRadius: 3).stroke(VMTheme.panelBorder, lineWidth: 1))
-                        }
-                        .buttonStyle(PlainButtonStyle())
-
-                        // LOOP Toggle
-                        Button(action: {
-                            recorderPlayer.isLooping.toggle()
-                        }) {
-                            Image(systemName: "repeat")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(recorderPlayer.isLooping ? Color.black : VMTheme.faderCyanLine)
-                                .frame(width: 32, height: 24)
-                                .background(recorderPlayer.isLooping ? VMTheme.faderCyanLine : VMTheme.panelBackgroundDark)
-                                .cornerRadius(3)
-                                .overlay(RoundedRectangle(cornerRadius: 3).stroke(VMTheme.faderCyanLine.opacity(0.6), lineWidth: 1))
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-
-                    if recorderPlayer.recordingDroppedFrames > 0 {
-                        Text(L10n.text("録音バッファ不足: {0} フレーム欠落（ディスクが遅い可能性）", [String(recorderPlayer.recordingDroppedFrames)]))
-                            .font(.system(size: 9, weight: .bold)).foregroundColor(.orange)
-                    }
-
-                    // Recording Source & Format Pickers
-                    HStack(spacing: 8) {
-                        // Source
-                        HStack(spacing: 4) {
-                            Text("SRC:")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(VMTheme.textSecondary)
-
-                            Picker("", selection: $recorderPlayer.recordingSource) {
-                                ForEach(appState.visibleRecordingSources) { src in
-                                    Text(L10n.text(src.displayName)).tag(src)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 190)
-                        }
-
-                        RecorderSourceMeter(meters: appState.meterStore, source: recorderPlayer.recordingSource)
-                            .frame(width: 70, height: 12)
-                            .accessibilityLabel(L10n.text("録音ソース {0} レベルメーター", [String(describing: recorderPlayer.recordingSource.displayName)]))
-                            .help(L10n.text("選択中の録音ソースの入力レベル。録音前にも確認できます"))
-
-                        // Format
-                        HStack(spacing: 4) {
-                            Text("FMT:")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(VMTheme.textSecondary)
-
-                            Picker("", selection: $recorderPlayer.recordingFormat) {
-                                ForEach(RecorderFormat.allCases) { fmt in
-                                    Text(L10n.text(fmt.rawValue)).tag(fmt)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 155)
-                        }
-                    }
-                }
-
-                // Playback Routing Buttons (A1-A3, B1-B2)
-                VStack(spacing: 4) {
-                    Text(L10n.text("PLAY TO"))
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundColor(VMTheme.textSecondary)
-
-                    HStack(spacing: 3) {
-                        ForEach(appState.visibleBuses) { bus in
-                            let isRouted = recorderPlayer.playbackRouting[bus] ?? false
-                            Button(action: {
-                                recorderPlayer.playbackRouting[bus] = !isRouted
-                            }) {
-                                Text(bus.name)
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundColor(isRouted ? Color.black : (bus.isPhysical ? VMTheme.btnA : VMTheme.btnB))
-                                    .frame(width: 24, height: 22)
-                                    .background(isRouted ? (bus.isPhysical ? VMTheme.btnA : VMTheme.btnB) : VMTheme.panelBackgroundDark)
-                                    .cornerRadius(2)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 2)
-                                            .stroke(bus.isPhysical ? VMTheme.btnA.opacity(0.6) : VMTheme.btnB.opacity(0.6), lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .background(Color.black.opacity(0.3))
-                .cornerRadius(4)
-            }
-            .padding(.horizontal, 10)
-
-            // Scrubber Slider & Filename
-            HStack(spacing: 8) {
-                Text(L10n.text(recorderPlayer.currentFileName))
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundColor(VMTheme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(width: 140, alignment: .leading)
-
-                // Seek slider
-                Slider(
-                    value: Binding(
-                        get: {
-                            recorderPlayer.totalDuration > 0 ? recorderPlayer.currentTime / recorderPlayer.totalDuration : 0.0
-                        },
-                        set: { newProgress in
-                            recorderPlayer.seek(progress: newProgress)
-                        }
-                    ),
-                    in: 0.0...1.0
-                )
-                .accentColor(VMTheme.faderCyanLine)
-
-                Text(formatTime(recorderPlayer.totalDuration))
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundColor(VMTheme.textSecondary)
-                    .frame(width: 50, alignment: .trailing)
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 4)
+            if let message { Text(message).font(VMTheme.fontSmallBold).foregroundStyle(VMTheme.danger).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
         }
-        .disabled(recorderPlayer.isFinalizingRecording)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .disabled(recorder.isFinalizingRecording)
         .background(VMTheme.panelBackground)
-        .cornerRadius(6)
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(VMTheme.panelBorder, lineWidth: 1)
-        )
+        .overlay(Rectangle().frame(height: 1).foregroundStyle(VMTheme.panelBorder), alignment: .bottom)
     }
 
-    private func openAudioFileDialog() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.audio]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        if panel.runModal() == .OK, let url = panel.url {
-            _ = recorderPlayer.loadAudioFile(url: url)
+    private var message: String? {
+        if let error = recorder.recordingError { return error }
+        return recorder.recordingDroppedFrames > 0 ? L10n.text("録音バッファ不足: {0} フレーム欠落（ディスクが遅い可能性）", [String(recorder.recordingDroppedFrames)]) : nil
+    }
+
+    private var tape: some View {
+        let running = recorder.isPlaying || recorder.isRecording
+        let colour = recorder.isRecording ? VMTheme.vuRed : recorder.isPlaying ? VMTheme.vuGreen : VMTheme.displayText
+        return HStack(spacing: 10) {
+            TapeReel(spinning: running)
+            VStack(spacing: 1) {
+                Text(Self.time(recorder.isRecording ? recorder.recordedDuration : recorder.currentTime)).font(.system(size: 15, weight: .bold).monospacedDigit())
+                Text(recorder.isRecording ? L10n.text("● RECORDING") : recorder.isPlaying ? L10n.text("▶ PLAYING") : recorder.isPaused ? L10n.text("❚❚ PAUSED") : L10n.text("■ STOPPED")).font(VMTheme.font(8.5, .bold))
+            }.foregroundStyle(colour).frame(width: 82)
+            TapeReel(spinning: running)
+        }
+        .frame(width: 208, height: 54).background(VMTheme.display, in: VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
+    }
+
+    private func key(_ symbol: String, _ label: String, active: Bool, colour: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).font(.system(size: 10, weight: .bold)) }
+            .buttonStyle(KeyButtonStyle(active: active, color: colour, height: 23)).frame(width: 36).accessibilityLabel(label).help(label)
+    }
+    private var transport: some View {
+        HStack(spacing: 3) {
+            Button {
+                if recorder.isRecording { Task { @MainActor in await recorder.finishRecording() } }
+                else { _ = recorder.startRecording(sampleRate: appState.engineSampleRate) }
+            } label: { HStack(spacing: 5) { Circle().fill(recorder.isRecording ? VMTheme.onText : VMTheme.ledMuteActive).frame(width: 8, height: 8); Text(L10n.text("REC")).font(VMTheme.font(11, .bold)) } }
+                .buttonStyle(KeyButtonStyle(active: recorder.isRecording, color: VMTheme.ledMuteActive, height: 23)).frame(width: 62)
+            key("play.fill", L10n.text("再生"), active: recorder.isPlaying, colour: VMTheme.ledAActive) { recorder.play() }
+            key("pause.fill", L10n.text("一時停止"), active: recorder.isPaused, colour: VMTheme.ledSoloActive) { recorder.pause() }
+            key("stop.fill", L10n.text("停止"), active: false, colour: VMTheme.on) {
+                if recorder.isRecording { Task { @MainActor in await recorder.finishRecording() } }
+                recorder.stopPlayback()
+            }
+            key("repeat", L10n.text("繰り返し"), active: recorder.isLooping, colour: VMTheme.on) { recorder.isLooping.toggle() }
+            RecorderSourceMeter(meters: appState.meterStore, source: recorder.recordingSource).frame(width: 92, height: 12).padding(.leading, 8)
+                .accessibilityLabel(L10n.text("録音ソース {0} レベルメーター", [recorder.recordingSource.displayName]))
+                .help(L10n.text("選択中の録音ソースの入力レベル。録音前にも確認できます"))
+        }
+    }
+    private var formats: some View {
+        HStack(spacing: 4) {
+            VMPicker(L10n.text("録音ソース"), selection: $recorder.recordingSource, options: appState.visibleRecordingSources.map { ($0, L10n.text($0.displayName)) }, width: 176)
+            VMPicker(L10n.text("録音形式"), selection: $recorder.recordingFormat, options: RecorderFormat.allCases.map { ($0, L10n.text($0.rawValue)) }, width: 140)
+        }.disabled(recorder.isRecording)
+    }
+    private var file: some View {
+        HStack(spacing: 6) {
+            Text(L10n.text(recorder.currentFileName)).font(VMTheme.font(11, .medium)).foregroundStyle(VMTheme.textPrimary).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: openAudioFile) { Label(L10n.text("LOAD FILE"), systemImage: "folder") }.buttonStyle(.vmCompact)
+            Button(action: revealRecordings) { Image(systemName: "magnifyingglass") }.buttonStyle(.vmCompact)
+                .help(L10n.text("直近の録音をFinderで選択。録音がない場合は保存フォルダを開きます")).accessibilityLabel(L10n.text("録音をFinderで表示"))
+        }.frame(height: 23)
+    }
+    private var seek: some View {
+        let total = recorder.totalDuration, progress = scrub ?? (total > 0 ? recorder.currentTime / total : 0)
+        return HStack(spacing: 6) {
+            VMSlider(value: Binding(get: { progress }, set: { scrub = $0 }), range: 0...1, neutral: 0, label: L10n.text("再生位置"), text: Self.time(progress * total), ended: {
+                if let target = scrub { recorder.seek(progress: target) }
+                scrub = nil
+            }).disabled(total <= 0)
+            Text("\(Self.time(progress * total)) / \(Self.time(total))").font(VMTheme.font(10, .medium, digits: true)).foregroundStyle(VMTheme.textSecondary).fixedSize()
+        }.frame(height: 23)
+    }
+    private var playTo: some View {
+        HStack(spacing: 6) {
+            Text(L10n.text("PLAY TO")).font(VMTheme.fontLabel).foregroundStyle(VMTheme.textSecondary)
+            VStack(alignment: .leading, spacing: 3) {
+                row(appState.visibleBuses.filter(\.isPhysical)); row(appState.visibleBuses.filter(\.isVirtual))
+            }
+        }.fixedSize()
+    }
+    private func row(_ buses: [BusID]) -> some View {
+        HStack(spacing: 3) {
+            ForEach(buses) { bus in
+                let on = recorder.playbackRouting[bus] ?? false
+                LEDButton(label: bus.name, isActive: on, activeColor: VMTheme.bus(bus), height: 22) { recorder.playbackRouting[bus] = !on }.frame(width: 32)
+            }
         }
     }
 
-    private func formatTime(_ seconds: TimeInterval) -> String {
-        let totalSecs = Int(seconds)
-        let m = totalSecs / 60
-        let s = totalSecs % 60
-        let ms = Int((seconds - Double(totalSecs)) * 100)
-        return String(format: "%02d:%02d.%02d", m, s, ms)
+    private func revealRecordings() {
+        if let url = recorder.currentRecordingURL, FileManager.default.fileExists(atPath: url.path) { NSWorkspace.shared.activateFileViewerSelecting([url]); return }
+        let folder = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first!.appendingPathComponent("AudiomeeterRecordings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+    private func openAudioFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]; panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url { _ = recorder.loadAudioFile(url: url) }
+    }
+    static func time(_ seconds: TimeInterval) -> String {
+        let hundredths = Int((seconds.isFinite ? max(0, seconds) : 0) * 100)
+        return String(format: "%02d:%02d.%02d", hundredths / 6000, hundredths / 100 % 60, hundredths % 100)
     }
 }
 
 private struct RecorderSourceMeter: View {
     @ObservedObject var meters: MixerMeterStore
     let source: RecordingSource
-    private var target: InsertTarget { source.target }
-    var body: some View { CompactStereoMeter(level: meters.level(target)) }
+    var body: some View { CompactStereoMeter(level: meters.level(source.target)) }
 }
 
-/// Animated Tape Reel
-private struct TapeReelView: View {
-    let isSpinning: Bool
-
+private struct TapeReel: View {
+    let spinning: Bool
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0/15, paused: !isSpinning)) { time in
-        let angle = isSpinning ? time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2) * 180 : 0
-        ZStack {
-            Circle()
-                .fill(Color(red: 0.18, green: 0.20, blue: 0.24))
-                .frame(width: 44, height: 44)
-                .overlay(Circle().stroke(Color.white.opacity(0.15), lineWidth: 1))
-
-            // 3-Spoke Reel Teeth
-            ForEach(0..<3) { i in
-                Rectangle()
-                    .fill(Color.white.opacity(0.5))
-                    .frame(width: 4, height: 32)
-                    .rotationEffect(.degrees(Double(i) * 60 + angle))
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !spinning)) { time in
+            let angle = spinning ? time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2) * .pi : 0
+            Canvas { context, size in
+                let centre = CGPoint(x: size.width / 2, y: size.height / 2), r = size.width / 2
+                func disc(_ radius: CGFloat) -> Path { Path(ellipseIn: CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)) }
+                context.fill(disc(r), with: .color(VMTheme.displayText.opacity(0.18)))
+                context.stroke(disc(r - 0.5), with: .color(VMTheme.displayText.opacity(0.45)), lineWidth: 1)
+                for spoke in 0..<3 {
+                    let a = angle + Double(spoke) * 2 * .pi / 3
+                    context.fill(Path(ellipseIn: CGRect(x: centre.x + cos(a) * r * 0.58 - r * 0.24, y: centre.y + sin(a) * r * 0.58 - r * 0.24, width: r * 0.48, height: r * 0.48)), with: .color(VMTheme.display))
+                }
+                context.fill(disc(r * 0.2), with: .color(VMTheme.displayText.opacity(0.7)))
             }
-
-            Circle()
-                .fill(Color.black)
-                .frame(width: 14, height: 14)
-        }
-        }
+        }.frame(width: 38, height: 38).accessibilityHidden(true)
     }
 }

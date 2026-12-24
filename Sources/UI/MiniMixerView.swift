@@ -4,6 +4,7 @@ import Combine
 
 struct MiniMixerView: View {
     @ObservedObject private var localization = LocalizationStore.shared
+    @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject var state: AppState
     private var preferences: DesktopControlsPreferences { state.desktopControls }
     private var trimStrips: [StripID] {
@@ -35,17 +36,17 @@ struct MiniMixerView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack { Text(L10n.text("MINI MIXER")).font(.system(size: 9, weight: .bold)); Spacer(); Text("dB").font(.system(size: 9)).foregroundStyle(.secondary) }
+            HStack { Text(L10n.text("MINI MIXER")).font(VMTheme.font(10, .bold)); Spacer(); Text("dB").font(VMTheme.font(9.5)).foregroundStyle(VMTheme.textSecondary) }
             ForEach(InsertTarget.all.filter(state.isVisible)) { target in
                 let options = preferences.overlayChannels[target.id] ?? MiniMixerChannel()
                 let muted = isMuted(target)
                 if options.fader || options.meter {
                     HStack(spacing: 7) {
                         HStack(spacing: 2) {
-                            Text(target.name).font(.system(size: 10, weight: .semibold))
+                            Text(target.name).font(VMTheme.font(11, .bold))
                                 .frame(width: 26, alignment: .leading)
                             Image(systemName: "speaker.slash.fill")
-                                .font(.system(size: 9)).foregroundStyle(.orange)
+                                .font(.system(size: 9)).foregroundStyle(VMTheme.warning)
                                 .frame(width: 14)
                                 .opacity(muted ? 1 : 0)
                                 .accessibilityLabel(L10n.text("{0} ミュート中", [String(describing: target.name)]))
@@ -53,28 +54,28 @@ struct MiniMixerView: View {
                         }.frame(width: 42, alignment: .leading)
                         if options.fader {
                             MiniGainSlider(value: gain(target), range: -60...12, neutral: 0, scrollStep: preferences.gainStep, reverseTrackpad: preferences.reverseTrackpadScroll ?? true, reverseMouse: preferences.reverseMouseScroll ?? true, label: L10n.text("{0} フェーダー", [String(describing: target.name)]), muted: muted).frame(height: 28)
-                            Text(String(format: "%+.1f", gain(target).wrappedValue)).font(.system(size: 9, design: .monospaced)).frame(width: 38)
+                            Text(String(format: "%+.1f", gain(target).wrappedValue)).font(VMTheme.font(9.5, .medium, digits: true)).frame(width: 38)
                         }
                         if options.meter { LiveCompactStereoMeter(meters: state.meterStore, target: target).frame(width: options.fader ? 58 : 222, height: 12).accessibilityLabel(L10n.text("{0} レベルメーター", [String(describing: target.name)])) }
                     }.frame(height: 28)
                 }
             }
             if preferences.showAppTrims {
-                Divider()
-                if trimStrips.isEmpty { Text(L10n.text("OSの出力先がVAIO／AUXではありません")).font(.caption2).foregroundStyle(.secondary) }
+                Rectangle().fill(VMTheme.panelBorder).frame(height: 1)
+                if trimStrips.isEmpty { Text(L10n.text("OSの出力先がVAIO／AUXではありません")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary) }
                 ForEach(trimStrips) { strip in
-                    Text("\(strip.shortName) • APPS").font(.system(size: 9, weight: .bold))
+                    Text("\(strip.shortName) • APPS").font(VMTheme.font(10, .bold))
                     if state.appTrimSupported[strip] != true {
-                        Text(state.appTrimErrors[strip] ?? L10n.text("アプリ別トリムを取得中…")).font(.caption2).foregroundStyle(.secondary)
+                        Text(state.appTrimErrors[strip] ?? L10n.text("アプリ別トリムを取得中…")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
                     } else {
                         let items = strip == .virtualVAIO ? state.vaioAppVolumes : state.auxAppVolumes
-                        if items.isEmpty { Text(L10n.text("出力中のアプリなし")).font(.caption2).foregroundStyle(.secondary) }
+                        if items.isEmpty { Text(L10n.text("出力中のアプリなし")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary) }
                         if !items.isEmpty { ScrollView {
                         ForEach(items) { item in
                             HStack(spacing: 6) {
-                                Text(item.name).font(.system(size: 10)).lineLimit(1).frame(width: 100, alignment: .leading)
+                                Text(item.name).font(VMTheme.font(11)).lineLimit(1).frame(width: 100, alignment: .leading)
                                 MiniGainSlider(value: appGain(strip: strip, item: item), range: 0...2, neutral: 1, scrollStep: 0.05, reverseTrackpad: preferences.reverseTrackpadScroll ?? true, reverseMouse: preferences.reverseMouseScroll ?? true, label: L10n.text("{0} トリム", [String(describing: item.name)])).frame(height: 28)
-                                Text("\(Int(item.volume.isFinite ? item.volume * 100 : 0))%").font(.system(size: 9, design: .monospaced)).frame(width: 35)
+                                Text("\(Int(item.volume.isFinite ? item.volume * 100 : 0))%").font(VMTheme.font(9.5, .medium, digits: true)).frame(width: 35)
                             }.frame(height: 28)
                         }
                         }.frame(height: min(168, CGFloat(items.count * 36))) }
@@ -82,15 +83,15 @@ struct MiniMixerView: View {
                 }
             }
             if !preferences.overlayChannels.values.contains(where: { $0.fader || $0.meter }) && !preferences.showAppTrims {
-                Text(L10n.text("設定で表示するフェーダー／メーターを選択")).font(.caption2).foregroundStyle(.secondary)
+                Text(L10n.text("設定で表示するフェーダー／メーターを選択")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
             }
         }
-        .id(localization.language)
+        .id("\(localization.language)-\(theme.skin.rawValue)")
         .padding(12).frame(width: 330)
-        .foregroundStyle(.white)
-        .background(Color(red: 0.10, green: 0.12, blue: 0.14), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.15)))
-        .preferredColorScheme(.dark)
+        .foregroundStyle(VMTheme.textPrimary)
+        .background(VMTheme.panelBackground, in: RoundedRectangle(cornerRadius: VMTheme.panelCorner))
+        .overlay(RoundedRectangle(cornerRadius: VMTheme.panelCorner).strokeBorder(VMTheme.panelBorder, lineWidth: 1))
+        .preferredColorScheme(VMTheme.colorScheme)
     }
 }
 
@@ -150,9 +151,9 @@ private struct MiniGainSlider: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             let y = bounds.midY, fraction = min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound)))
             let width = max(1, bounds.width - 10), x = 5 + width * fraction
-            NSColor(white: 0.25, alpha: 1).setFill(); NSBezierPath(roundedRect: NSRect(x: 5, y: y-2, width: width, height: 4), xRadius: 2, yRadius: 2).fill()
-            (muted ? NSColor.systemGray : NSColor.systemTeal).setFill(); NSBezierPath(roundedRect: NSRect(x: 5, y: y-2, width: width * fraction, height: 4), xRadius: 2, yRadius: 2).fill()
-            (muted ? NSColor.lightGray : NSColor.white).setFill(); NSBezierPath(ovalIn: NSRect(x: x-4, y: y-4, width: 8, height: 8)).fill()
+            NSColor(theme: VMTheme.faderTrack).setFill(); NSBezierPath(roundedRect: NSRect(x: 5, y: y-2, width: width, height: 4), xRadius: 2, yRadius: 2).fill()
+            NSColor(theme: muted ? VMTheme.textSecondary : VMTheme.on).setFill(); NSBezierPath(roundedRect: NSRect(x: 5, y: y-2, width: width * fraction, height: 4), xRadius: 2, yRadius: 2).fill()
+            NSColor(theme: muted ? VMTheme.textSecondary : VMTheme.textPrimary).setFill(); NSBezierPath(roundedRect: NSRect(x: x-3, y: y-6, width: 6, height: 12), xRadius: VMTheme.corner == 0 ? 0 : 2, yRadius: VMTheme.corner == 0 ? 0 : 2).fill()
         }
     }
 }
@@ -163,32 +164,26 @@ private struct LiveCompactStereoMeter: View {
     var body: some View { CompactStereoMeter(level: meters.level(target)) }
 }
 
+/// Horizontal stereo meter with the same scale colours as the strip meters.
 struct CompactStereoMeter: View {
     let level: MeterLevel
-    private func fraction(_ db: Float) -> CGFloat { CGFloat(min(1, max(0, (db + 60) / 66))) }
-    /// Drawn with Canvas, like the strip meters: a level change repaints two bars
-    /// instead of resizing views inside a GeometryReader, which put a layout pass of
-    /// the recorder deck (and of the mini mixer) behind every meter frame. Same
-    /// shapes as the layout version: two 5 pt rows 2 pt apart from the top, each a
-    /// faint track, a bar whose gradient spans the bar's own width, and a 1 pt peak tick.
-    /// Edges are snapped to whole pixels as layout did, and the gradient is the same
-    /// LinearGradient style, so the output is pixel-identical to the layout version.
+    private static func fraction(_ db: Float) -> CGFloat { db.isFinite ? CGFloat(min(1, max(0, (db + 60) / 66))) : 0 }
     @Environment(\.displayScale) private var displayScale
     var body: some View {
-        let left = (fraction(level.leftRMSDB), fraction(level.leftPeakDB))
-        let right = (fraction(level.rightRMSDB), fraction(level.rightPeakDB))
-        let scale = displayScale
-        return Canvas { context, size in
+        let channels = [(level.leftRMSDB, level.leftPeakDB), (level.rightRMSDB, level.rightPeakDB)], scale = displayScale
+        Canvas { context, size in
+            let p = VMTheme.p, bar = (size.height - 1) / 2
             func snap(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
-            for (row, channel) in [left, right].enumerated() {
-                let y = CGFloat(row) * 7
-                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 5)), with: .color(.white.opacity(0.12)))
-                let bar = snap(size.width * channel.0)
-                if bar > 0 {
-                    context.fill(Path(CGRect(x: 0, y: y, width: bar, height: 5)),
-                                 with: .style(LinearGradient(colors: [.green, .yellow, .red], startPoint: .leading, endPoint: .trailing)))
+            let yellow = snap(size.width * Self.fraction(-12)), red = snap(size.width * Self.fraction(-1))
+            for (row, channel) in channels.enumerated() {
+                let y = CGFloat(row) * (bar + 1), end = snap(size.width * Self.fraction(channel.0))
+                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: bar)), with: .color(p.meterTrack))
+                func zone(_ from: CGFloat, _ to: CGFloat, _ colour: Color) {
+                    if min(end, to) > from { context.fill(Path(CGRect(x: from, y: y, width: min(end, to) - from, height: bar)), with: .color(colour)) }
                 }
-                context.fill(Path(CGRect(x: snap(max(0, size.width * channel.1 - 1)), y: y, width: 1, height: 5)), with: .color(.white))
+                zone(0, yellow, p.meterLow); zone(yellow, red, p.meterMid); zone(red, size.width, p.meterHigh)
+                let peak = Self.fraction(channel.1)
+                if peak > 0 { context.fill(Path(CGRect(x: snap(max(0, size.width * peak - 1.5)), y: y, width: 1.5, height: bar)), with: .color(p.meterPeak)) }
             }
         }
     }

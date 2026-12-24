@@ -1,244 +1,151 @@
 import SwiftUI
+import AppKit
 
-/// Main Mixing Console View for Audiomeeter
+/// Main mixing console: top bar, recorder deck, input strips and master section.
 public struct MainView: View {
     @ObservedObject private var localization = LocalizationStore.shared
+    @ObservedObject private var theme = ThemeStore.shared
     @StateObject private var appState = AppState.shared
-    @State private var showingSettings = false
-    @State private var showingInfoSheet: Bool = false
+    @AppStorage("showRecorderDeck") private var showRecorder = true
 
     public init() {}
 
     public var body: some View {
-        VStack(spacing: 0) {
-            // Top Bar
-            topBarView
-
-            // Integrated Cassette Recorder & Player Deck
-            TapeRecorderView(appState: appState)
-                .disabled(appState.isStartingAudio)
-                .padding(.horizontal, 6)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
-
-            // Main Mixer Console
-            ScrollView([.horizontal, .vertical], showsIndicators: true) {
-                HStack(alignment: .top, spacing: 2) {
-                    // Hardware Inputs 1, 2, 3
-                    HStack(spacing: 2) {
-                        ForEach(appState.visibleStrips.filter(\.isHardware)) { strip in
-                            HardwareStripView(stripID: strip, appState: appState)
-                        }
-                    }
-
-                    // Virtual Inputs (VAIO, AUX)
-                    HStack(spacing: 2) {
-                        VirtualStripView(stripID: .virtualVAIO, appState: appState)
-                        VirtualStripView(stripID: .virtualAUX, appState: appState)
-                    }
-
-                    // Master Section (A1, A2, A3, B1, B2)
-                    MasterSectionView(appState: appState)
+        ZStack {
+            VStack(spacing: 0) {
+                TopBar(appState: appState)
+                if showRecorder || appState.recorderPlayer.isRecording {
+                    TapeRecorderView(appState: appState).disabled(appState.isStartingAudio)
                 }
-                .padding(6)
+                console
+                statusBar
             }
-            .background(VMTheme.consoleBg)
-            .disabled(appState.isStartingAudio)
-
-            // Bottom Status Bar
-            bottomStatusBar
+            DialogOverlay(appState: appState)
         }
-        .id(localization.language)
+        // Text, colours and AppKit-drawn controls are all rebuilt; open dialogs live in
+        // DialogCenter and stay open.
+        .id("\(localization.language)-\(theme.skin.rawValue)")
         .frame(minWidth: 1040, minHeight: 620)
         .background(VMTheme.consoleBg)
-        .preferredColorScheme(.dark)
-        .sheet(isPresented: $showingSettings) { AudioSettingsView(appState: appState) }
-        .alert(L10n.text("オーディオ"), isPresented: Binding(get: { appState.audioError != nil }, set: { if !$0 { appState.audioError = nil } })) {
-            Button("OK") { appState.audioError = nil }
-        } message: { Text(appState.audioError ?? "") }
-        .sheet(isPresented: $showingInfoSheet) {
-            InfoSheetView()
-        }
+        .preferredColorScheme(VMTheme.colorScheme)
     }
 
-    private var topBarView: some View {
-        HStack(spacing: 12) {
-            // Audiomeeter Logo
-            HStack(spacing: 6) {
-                Text("AUDIOMEETER")
-                    .font(.system(size: 16, weight: .black, design: .monospaced))
-                    .foregroundColor(VMTheme.textPrimary)
-                Text("for Mac")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(VMTheme.textAccent.opacity(0.2))
-                    .foregroundColor(VMTheme.textAccent)
-                    .cornerRadius(3)
+    private var console: some View {
+        GeometryReader { area in
+            let strips = appState.visibleStrips, buses = appState.visibleBuses
+            let layout = MixerLayout.fit(area.size, strips: strips.count, buses: buses.count,
+                                         // One bus with selectable channels gives every bus the row, so they stay level.
+                                         channelRow: buses.contains { (appState.outputDevice($0)?.outChannels ?? 0) > 2 })
+            ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                HStack(alignment: .top, spacing: MixerLayout.spacing) {
+                    ForEach(strips.filter(\.isHardware) + strips.filter(\.isVirtual)) { strip in ChannelStripView(stripID: strip, appState: appState) }
+                    MasterSectionView(appState: appState)
+                }
+                .padding(6).frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .top)
             }
-
-            Spacer()
-
-            if appState.midiLearnMappingID != nil {
-                HStack(spacing: 6) {
-                    Image(systemName: "pianokeys")
-                    Text(L10n.text("MIDI LEARN: 割り当てる操作子を動かしてください"))
-                    Button(L10n.text("中止")) { appState.cancelMIDILearn() }.buttonStyle(.plain).underline()
-                }
-                .font(VMTheme.fontDigit)
-                .foregroundColor(.black)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Color.orange).cornerRadius(3)
-            }
-
-            SystemOutputControl(appState: appState)
-
-            // Real-time Engine Status Badges
-            HStack(spacing: 8) {
-                // Engine Running LED
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(appState.isEngineRunning ? VMTheme.ledAActive : VMTheme.ledMuteActive)
-                        .frame(width: 8, height: 8)
-                        .shadow(color: appState.isEngineRunning ? VMTheme.ledAActive : .clear, radius: 3)
-                    Text(appState.isStartingAudio ? L10n.text("ENGINE STARTING") : (appState.isEngineRunning ? L10n.text("ENGINE LIVE") : L10n.text("ENGINE STOPPED")))
-                        .font(VMTheme.fontDigit)
-                        .foregroundColor(appState.isEngineRunning ? VMTheme.ledAActive : VMTheme.ledMuteActive)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Color.black.opacity(0.4))
-                .cornerRadius(3)
-
-                // Master Sample Rate Badge
-                Text(String(format: "%.0f Hz", appState.engineSampleRate))
-                    .font(VMTheme.fontDigit)
-                    .foregroundColor(VMTheme.textAccent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.4))
-                    .cornerRadius(3)
-
-                // Buffer Size Badge
-                Text(String(format: "%d samples (~%.1fms)", appState.engineBufferSize, (Double(appState.engineBufferSize) / appState.engineSampleRate) * 1000.0))
-                    .font(VMTheme.fontDigit)
-                    .foregroundColor(VMTheme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.4))
-                    .cornerRadius(3)
-            }
-
-            // Menu Dropdown
-            Menu {
-                Button(L10n.text("オーディオ設定…")) { showingSettings = true }
-                Button(L10n.text("マクロボタンとシーン…")) { AuxiliaryWindows.show(.macros) }
-                Button(L10n.text("ルーティングマトリクス…")) { AuxiliaryWindows.show(.routing) }
-                Button(L10n.text("診断…")) { AuxiliaryWindows.show(.diagnostics) }
-                Divider()
-                Button(L10n.text("Restart Audio Engine")) {
-                    appState.restartAudioEngine()
-                }
-                Button(L10n.text("Refresh Audio Devices")) {
-                    appState.rescanDevices()
-                }
-                Divider()
-                Button(L10n.text("Setup & Routing Guide...")) {
-                    showingInfoSheet = true
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "slider.horizontal.3")
-                    Text(L10n.text("Menu"))
-                }
-                .font(VMTheme.fontDigit)
-                .foregroundColor(VMTheme.textPrimary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(VMTheme.stripBgTop)
-                .cornerRadius(3)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3)
-                        .stroke(VMTheme.panelBorder, lineWidth: 1)
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .disabled(appState.isStartingAudio)
+            .environment(\.mixerLayout, layout)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(VMTheme.grooveDark)
-        .overlay(
-            Rectangle()
-                .frame(height: 1)
-                .foregroundColor(VMTheme.panelBorder),
-            alignment: .bottom
-        )
+        .disabled(appState.isStartingAudio)
     }
 
-    private var bottomStatusBar: some View {
+    private var statusBar: some View {
         HStack {
-            Text("ARM64 • A1 Master Clock • Adaptive Clock Correction")
-                .font(VMTheme.fontSmall)
-                .foregroundColor(VMTheme.textSecondary)
+            Text(L10n.text("ARM64 • A1がマスタークロック • クロックずれを自動補正"))
             Spacer()
             Text("Audiomeeter for Mac")
-                .font(VMTheme.fontSmall)
-                .foregroundColor(VMTheme.textSecondary.opacity(0.6))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .background(VMTheme.grooveDark)
+        .font(VMTheme.fontSmall).foregroundStyle(VMTheme.textSecondary)
+        .padding(.horizontal, 12).frame(height: 20)
+        .background(VMTheme.panelBackgroundDark)
     }
 }
 
-/// Help & Information Sheet View
-public struct InfoSheetView: View {
-    @Environment(\.dismiss) private var dismiss
+private struct TopBar: View {
+    @ObservedObject var appState: AppState
+    @AppStorage("showRecorderDeck") private var showRecorder = true
+    private var statusColour: Color { appState.isEngineRunning ? (VMTheme.p.isLight ? VMTheme.textPrimary : VMTheme.ledAActive) : VMTheme.danger }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(L10n.text("Audiomeeter for Mac - セットアップと使用法"))
-                    .font(.headline)
-                    .foregroundColor(VMTheme.textPrimary)
-                Spacer()
-                Button(L10n.text("閉じる")) { dismiss() }
-            }
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(L10n.text("1. 基本構成とルーティング"))
-                        .font(.subheadline).bold()
-                        .foregroundColor(VMTheme.textGold)
-                    Text(L10n.text("• 入力ストリップの「A1〜A3」を押すと、指定した物理出力（スピーカー/ヘッドホン）から音が出ます。\n• 入力ストリップの「B1」「B2」を押すと、仮想出力（OBSやDiscordへ送る音声）へルーティングされます。"))
-                        .font(.caption)
-
-                    Text(L10n.text("2. 仮想入力（VAIO / AUX）のMac側設定"))
-                        .font(.subheadline).bold()
-                        .foregroundColor(VMTheme.textGold)
-                    Text(L10n.text("• システム音声（YouTubeやiTunes等）: Macの「システム設定」→「サウンド」→「出力」で「Audiomeeter」を選択し、ソフト上の「AUDIOMEETER VAIO」の入力にAudiomeeterを割り当てます。\n• 通話音声（DiscordやZoom）: 通話アプリの出力先を「Audiomeeter AUX」に設定し、ソフト上の「AUDIOMEETER AUX」で受信します。"))
-                        .font(.caption)
-
-                    Text(L10n.text("3. 仮想出力（B1 / B2）でDiscordやOBSに声を届ける"))
-                        .font(.subheadline).bold()
-                        .foregroundColor(VMTheme.textGold)
-                    Text(L10n.text("• Master Sectionの「B1」の出力先を「Audiomeeter B1」に設定します。\n• DiscordやOBS側のマイク（入力）デバイスで同じ「Audiomeeter B1」を選択することで、マイク音声＋PC音声を自在にミックスした音を配信や通話に流せます。"))
-                        .font(.caption)
-
-                    Text(L10n.text("4. 高度な最適化（クロックドリフト補正）"))
-                        .font(.subheadline).bold()
-                        .foregroundColor(VMTheme.textGold)
-                    Text(L10n.text("• 独立したデバイス間のクロックずれを適応型補正で軽減します。安定性はデバイスやバッファ設定にも依存するため、実際の構成で確認してください。"))
-                        .font(.caption)
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("AUDIOMEETER").font(VMTheme.skin == .console ? .system(size: 16, weight: .black, design: .monospaced) : VMTheme.font(17, .black))
+                .foregroundStyle(VMTheme.textPrimary).fixedSize()
+            Spacer(minLength: 8)
+            if appState.midiLearnMappingID != nil { learnBadge }
+            SystemOutputControl(appState: appState)
+            badge {
+                HStack(spacing: 5) {
+                    Circle().fill(appState.isEngineRunning ? VMTheme.ledAActive : VMTheme.ledMuteActive).frame(width: 8, height: 8)
+                    Text(appState.isStartingAudio ? L10n.text("ENGINE STARTING") : appState.isEngineRunning ? L10n.text("ENGINE LIVE") : L10n.text("ENGINE STOPPED")).foregroundStyle(statusColour)
                 }
-                .foregroundColor(VMTheme.textPrimary)
+            }
+            Button { DialogCenter.shared.show(.settings) } label: {
+                badge {
+                    Text(String(format: "%.1f kHz  %d smp  %.1f ms", appState.engineSampleRate / 1000, appState.engineBufferSize, Double(appState.engineBufferSize) / max(1, appState.engineSampleRate) * 1000))
+                        .foregroundStyle(VMTheme.textPrimary)
+                }
+            }.buttonStyle(.plain).help(L10n.text("サンプルレートとバッファ。クリックで設定を開きます"))
+            menu
+        }
+        .padding(.horizontal, 12).frame(height: 40)
+        .background(VMTheme.panelBackgroundDark)
+        .overlay(Rectangle().frame(height: 1).foregroundStyle(VMTheme.panelBorder), alignment: .bottom)
+    }
+
+    private func badge<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content().font(VMTheme.fontDigit).lineLimit(1).fixedSize().padding(.horizontal, 7).frame(height: 22)
+            .background(VMTheme.grooveDark, in: VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
+    }
+
+    private var learnBadge: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "pianokeys")
+            Text(L10n.text("MIDI LEARN: 割り当てる操作子を動かしてください"))
+            Button(L10n.text("中止")) { appState.cancelMIDILearn() }.buttonStyle(.plain).underline()
+        }
+        .font(VMTheme.fontSmallBold).foregroundStyle(VMTheme.onText).lineLimit(1)
+        .padding(.horizontal, 8).frame(height: 22).background(VMTheme.ledSoloActive, in: VMTheme.shape)
+    }
+
+    private var menu: some View {
+        VMMenu {
+            Button(L10n.text("設定…")) { DialogCenter.shared.show(.settings) }
+            Button(L10n.text("マクロボタンとシーン…")) { AuxiliaryWindows.show(.macros) }
+            Button(L10n.text("ルーティングマトリクス…")) { AuxiliaryWindows.show(.routing) }
+            Button(L10n.text("診断…")) { AuxiliaryWindows.show(.diagnostics) }
+            Divider()
+            Picker(L10n.text("きせかえ"), selection: Binding(get: { ThemeStore.shared.skin }, set: { ThemeStore.shared.select($0) })) {
+                ForEach(AppSkin.allCases) { Text($0.title).tag($0) }
+            }
+            Toggle(L10n.text("レコーダーを表示"), isOn: $showRecorder)
+            Divider()
+            Button(L10n.text("Restart Audio Engine")) { appState.restartAudioEngine() }
+            Button(L10n.text("Refresh Audio Devices")) { appState.rescanDevices() }
+            Divider()
+            Button(L10n.text("Setup & Routing Guide...")) { DialogCenter.shared.show(.guide) }
+        } label: { VMMenuLabel(text: L10n.text("Menu"), systemImage: "slider.horizontal.3", font: VMTheme.font(11, .semibold)) }
+        .frame(width: 96).disabled(appState.isStartingAudio)
+    }
+}
+
+/// Setup guide.
+struct InfoSheetView: View {
+    private func chapter(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(VMTheme.font(12.5, .bold)).foregroundStyle(VMTheme.textPrimary)
+            Text(text).font(VMTheme.font(12, .regular)).foregroundStyle(VMTheme.textPrimary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    var body: some View {
+        DialogFrame(title: L10n.text("Audiomeeter for Mac - セットアップと使用法"), width: 640, height: 520) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    chapter(L10n.text("1. 基本構成とルーティング"), L10n.text("• 入力ストリップの「A1〜A3」を押すと、指定した物理出力（スピーカー/ヘッドホン）から音が出ます。\n• 入力ストリップの「B1」「B2」を押すと、仮想出力（OBSやDiscordへ送る音声）へルーティングされます。"))
+                    chapter(L10n.text("2. 仮想入力（VAIO / AUX）のMac側設定"), L10n.text("• システム音声（YouTubeやiTunes等）: Macの「システム設定」→「サウンド」→「出力」で「Audiomeeter」を選択し、ソフト上の「AUDIOMEETER VAIO」の入力にAudiomeeterを割り当てます。\n• 通話音声（DiscordやZoom）: 通話アプリの出力先を「Audiomeeter AUX」に設定し、ソフト上の「AUDIOMEETER AUX」で受信します。"))
+                    chapter(L10n.text("3. 仮想出力（B1 / B2）でDiscordやOBSに声を届ける"), L10n.text("• Master Sectionの「B1」の出力先を「Audiomeeter B1」に設定します。\n• DiscordやOBS側のマイク（入力）デバイスで同じ「Audiomeeter B1」を選択することで、マイク音声＋PC音声を自在にミックスした音を配信や通話に流せます。"))
+                    chapter(L10n.text("4. 高度な最適化（クロックドリフト補正）"), L10n.text("• 独立したデバイス間のクロックずれを適応型補正で軽減します。安定性はデバイスやバッファ設定にも依存するため、実際の構成で確認してください。"))
+                    chapter(L10n.text("5. DAWで使う"), L10n.text("Cubase: 更新済みのAudiomeeterを1つ選択すると、再生はVAIO、録音はB1になります。Audiomeeter AUXを選ぶと再生はAUX、録音はB2になります。DAWモニターはVAIO → A1、PC音声の録音はAUX → B1。VAIO → B1は録音ループになるためOFFにしてください。"))
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(20)
-        .frame(width: 580, height: 440)
-        .background(VMTheme.consoleBg)
     }
 }
