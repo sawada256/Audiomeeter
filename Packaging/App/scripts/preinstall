@@ -11,6 +11,9 @@ if [ -d "$TASK_TARGET" ]; then
     TASK_BACKUP="/Library/Application Support/Audiomeeter/InstallerBackups/$(date +%Y%m%d-%H%M%S)-app"
     mkdir -p "$TASK_BACKUP"; chmod 700 "$TASK_BACKUP"
     ditto "$TASK_TARGET" "$TASK_BACKUP/Audiomeeter.app"
-    # Renamed helper (now AMPluginWorker.app): do not leave the old one inside the new bundle.
+    # No longer shipped (the helper is now AMPluginWorker.app, and it does all plugin work):
+    # do not leave the old ones inside the new, signed bundle.
     rm -rf "$TASK_TARGET/Contents/Helpers/VMPluginWorker.app"
+    rm -f "$TASK_TARGET/Contents/Frameworks/libVMPluginHost.dylib"
+    rmdir "$TASK_TARGET/Contents/Frameworks" 2>/dev/null || true
 fi

@@ -3,6 +3,7 @@
 // them from the test process.
 //   AM_TEST_LOAD_SECONDS    block the message thread this long while being created
 //   AM_TEST_LOAD_CRASH      abort while being created
+//   AM_TEST_LOAD_REGULAR    ask for a Dock icon while being created
 //   AM_TEST_EXIT_CRASH      abort when the process exits normally
 //   AM_TEST_LOAD_DIALOG     show a modal alert while being created (closes itself after N s)
 //   AM_TEST_EDITOR_DIALOG   show a modal alert while the editor is being created (same)
@@ -78,6 +79,7 @@ public:
         if (auto* seconds = setting("AM_TEST_LOAD_SECONDS")) juce::Thread::sleep((int)(atof(seconds) * 1000));
         if (auto* seconds = setting("AM_TEST_LOAD_DIALOG")) modalAlert(seconds);
         if (setting("AM_TEST_LOAD_CRASH")) abort();
+        if (setting("AM_TEST_LOAD_REGULAR")) [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         if (setting("AM_TEST_EXIT_CRASH")) atexit([] { abort(); });
     }
     const juce::String getName() const override { return "Audiomeeter Test Behaviour"; }

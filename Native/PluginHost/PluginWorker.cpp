@@ -219,6 +219,7 @@ public:
         if(metadata.replaceWithText(text)) savedMetadata=std::move(text);
     }
     void timerCallback() override {
+        vm_stay_accessory(); // One property read; plugins can change it at any time.
         auto editor=__atomic_load_n(&shared->editorCommand,__ATOMIC_ACQUIRE);
         // Creating an editor can take seconds or run a modal loop (a licence dialog), in which
         // this timer keeps firing. Acknowledge first, so the app does not mistake a slow editor
@@ -230,7 +231,7 @@ public:
         }
         auto snapshot=__atomic_load_n(&shared->snapshotCommand,__ATOMIC_ACQUIRE);
         const bool visible=vm_juce_editor_visible(plugin);
-        if(editorWasVisible && !visible) { vm_return_focus_to_parent((int)getppid()); vm_stay_accessory(); }
+        if(editorWasVisible && !visible) vm_return_focus_to_parent((int)getppid());
         if(snapshot!=snapshotSeen || (visible && ++snapshots>=20) || (editorWasVisible && !visible)) {
             snapshots=0;saveState();snapshotSeen=snapshot;
             __atomic_store_n(&shared->snapshotAck,snapshot,__ATOMIC_RELEASE);

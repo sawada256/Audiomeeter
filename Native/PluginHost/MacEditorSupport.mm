@@ -19,7 +19,7 @@ extern "C" void vm_release_editor_commands(void* plugin) {
 // The worker is an accessory application for its whole life: its windows can be active and
 // key, but it has no Dock icon, no app-switcher entry and no menu bar. A regular
 // application would keep all three until it quits, one per loaded plugin. Plugins share
-// this NSApplication and can change the policy, so it is checked again after each editor.
+// this NSApplication and can change the policy, so the worker's timer keeps checking it.
 extern "C" void vm_stay_accessory(void) {
     if(NSApp.activationPolicy!=NSApplicationActivationPolicyAccessory)
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];

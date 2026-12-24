@@ -45,6 +45,9 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         ((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? [])
             .first { ($0[kCGWindowLayer as String] as? Int) == 0 }?[kCGWindowOwnerPID as String] as? Int32
     }
+    /// Focus and window order belong to whoever uses the Mac. VM_TEST_SKIP_FOCUS=1 leaves
+    /// those checks out where the tests share a session, or have none.
+    static let checksFocus = ProcessInfo.processInfo.environment["VM_TEST_SKIP_FOCUS"] == nil
     static func pass(_ text: String) { print(text); fflush(stdout) }
 
     @MainActor static func main() throws {
@@ -72,25 +75,34 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
             slot.showEditor()
             precondition(wait(10) { windowCount(pid) == 1 }, "The editor window must open")
             precondition(app.activationPolicy == .accessory, "While the editor is open: \(app.activationPolicy.rawValue)")
-            precondition(wait(3) { report().contains("active=1 key=1") }, "The editor must take keyboard focus: \(report())")
+            precondition(!checksFocus || wait(3) { report().contains("active=1 key=1") }, "The editor must take keyboard focus: \(report())")
             precondition(report().contains("miniaturizable=0"), "An app without a Dock tile must not offer to minimise its window")
             // Native text fields get Cmd-A/C/V only through the application's Edit menu.
-            send("focus"); send("cmd-a")
-            precondition(wait(3) { report().hasSuffix("selected=9") }, "Cmd-A must reach a text field: \(report())")
-            // A plugin that asks for a Dock icon itself does not keep it after closing.
-            if round == 2 { send("regular"); precondition(wait(3) { app.activationPolicy == .regular }) }
-            if round == 1 { send("cmd-q") } else { send("cmd-w") }
+            if checksFocus { send("focus"); send("cmd-a") }
+            precondition(!checksFocus || wait(3) { report().hasSuffix("selected=9") }, "Cmd-A must reach a text field: \(report())")
+            // A plugin that asks for a Dock icon itself does not keep it.
+            if round == 2 { send("regular"); precondition(wait(3) { app.activationPolicy == .accessory }) }
+            if !checksFocus { app.terminate() } // Hides the editor, too, without the keyboard.
+            else if round == 1 { send("cmd-q") } else { send("cmd-w") }
             precondition(wait(5) { windowCount(pid) == 0 }, "Cmd-W and Cmd-Q must hide the editor")
             precondition(wait(3) { app.activationPolicy == .accessory }, "After closing: \(app.activationPolicy.rawValue)")
             precondition(!app.isTerminated && slot.status.isEmpty && slot.workerProcessID == pid, "Closing the editor must keep the plugin running")
         }
-        // Asking again raises an editor that ended up behind other windows.
-        let other = try insert(artefacts + "VMTestGain_artefacts/Release/VST3/Audiomeeter Test Gain.vst3")
-        precondition(wait(15) { other.refresh(); return other.isLoaded })
-        slot.showEditor(); precondition(wait(10) { frontmostWorkerWindow() == pid })
-        other.showEditor(); precondition(wait(10) { frontmostWorkerWindow() == other.workerProcessID! }, "A newly opened editor is in front")
-        slot.showEditor(); precondition(wait(10) { frontmostWorkerWindow() == pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }, "Opening an editor again must bring it to the front")
-        other.shutdown(); slot.shutdown()
+        with(["AM_TEST_LOAD_REGULAR": "1"]) {
+            let eager = try! insert(); settle(eager)
+            precondition(eager.isLoaded && wait(3) { NSRunningApplication(processIdentifier: eager.workerProcessID!)?.activationPolicy == .accessory }, "A plugin asking for a Dock icon while loading must not keep it")
+            eager.shutdown()
+        }
+        if checksFocus {
+            // Asking again raises an editor that ended up behind other windows.
+            let other = try insert(artefacts + "VMTestGain_artefacts/Release/VST3/Audiomeeter Test Gain.vst3")
+            precondition(wait(15) { other.refresh(); return other.isLoaded })
+            slot.showEditor(); precondition(wait(10) { frontmostWorkerWindow() == pid })
+            other.showEditor(); precondition(wait(10) { frontmostWorkerWindow() == other.workerProcessID! }, "A newly opened editor is in front")
+            slot.showEditor(); precondition(wait(10) { frontmostWorkerWindow() == pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }, "Opening an editor again must bring it to the front")
+            other.shutdown()
+        }
+        slot.shutdown()
         pass("Worker has no Dock icon before, while and after its editor is open; the editor takes focus and closes with Cmd-W/Cmd-Q")
     }
 
@@ -152,7 +164,7 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
             let dialog = try insert(); var notes = Set<String>(); let pid = dialog.workerProcessID!
             precondition(wait(3) { windowCount(pid) == 1 }, "The dialog must be visible")
             dialog.showEditor() // The edit button while loading.
-            precondition(wait(2) { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }, "The edit button must raise the dialog")
+            precondition(!checksFocus || wait(2) { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }, "The edit button must raise the dialog")
             precondition(wait(12) { dialog.refresh(); notes.insert(dialog.status); return dialog.isLoaded || dialog.faultCode != 0 })
             precondition(dialog.isLoaded, "A plugin waiting in a dialog must not be killed: \(dialog.status)")
             precondition(notes.contains { $0.contains("応答を待っています") }, "\(notes)")
