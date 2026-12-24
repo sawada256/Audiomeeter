@@ -7,6 +7,7 @@ public struct MainView: View {
     @ObservedObject private var theme = ThemeStore.shared
     @StateObject private var appState = AppState.shared
     @AppStorage("showRecorderDeck") private var showRecorder = true
+    @AppStorage("vuStrip") private var showsVU = true
 
     public init() {}
 
@@ -35,7 +36,7 @@ public struct MainView: View {
             let strips = appState.visibleStrips, buses = appState.visibleBuses
             let layout = MixerLayout.fit(area.size, strips: strips.count, buses: buses.count,
                                          // One bus with selectable channels gives every bus the row, so they stay level.
-                                         channelRow: buses.contains { (appState.outputDevice($0)?.outChannels ?? 0) > 2 })
+                                         channelRow: buses.contains { (appState.outputDevice($0)?.outChannels ?? 0) > 2 }, vuRow: showsVU)
             ScrollView([.horizontal, .vertical], showsIndicators: true) {
                 HStack(alignment: .top, spacing: MixerLayout.spacing) {
                     ForEach(strips.filter(\.isHardware) + strips.filter(\.isVirtual)) { strip in ChannelStripView(stripID: strip, appState: appState) }

@@ -127,6 +127,27 @@ struct SpectrumPlot: View {
             .onChange(of: Signature(bus: bus, fps: fps, size: size, window: window, average: average, slope: slope, smoothing: smoothing)) { _, _ in refresh() }
     }
 }
+/// Draws spectra analysed elsewhere (published to `model.frames`).
+struct SpectrumFrames: View {
+    let model: SpectrumModel
+    @AppStorage("spectrumTopDB") private var topDB = 0.0
+    @AppStorage("spectrumRangeDB") private var rangeDB = 100.0
+    var body: some View { SpectrumCurve(model: model, topDB: topDB, rangeDB: rangeDB, colour: NSColor(theme: VMTheme.p.meterLow)).allowsHitTesting(false).accessibilityHidden(true) }
+}
+/// Frequency lines with their labels in the lowest 18 points.
+struct SpectrumFrequencyGrid: View {
+    var body: some View {
+        Canvas { context, size in
+            let height = size.height - 18
+            for (hz, name) in [(20.0, "20"), (50, "50"), (100, "100"), (200, "200"), (500, "500"), (1000, "1k"), (2000, "2k"), (5000, "5k"), (10000, "10k"), (20000, "20k")] {
+                let x = size.width * CGFloat(log(hz / 20) / log(1000.0))
+                context.fill(Path(CGRect(x: min(size.width - 0.5, x), y: 0, width: 0.5, height: height)), with: .color(VMTheme.displayGrid))
+                context.draw(Text(name).font(VMTheme.font(8.5, .medium, digits: true)).foregroundColor(VMTheme.displayText), at: CGPoint(x: x, y: height + 9), anchor: hz == 20 ? .leading : hz == 20000 ? .trailing : .center)
+            }
+            for line in 0...4 { context.fill(Path(CGRect(x: 0, y: height * CGFloat(line) / 4, width: size.width, height: 0.5)), with: .color(VMTheme.displayGrid)) }
+        }.accessibilityHidden(true)
+    }
+}
 /// Native layer updates avoid invalidating the SwiftUI tree for every FFT frame.
 private struct SpectrumCurve: NSViewRepresentable {
     let model: SpectrumModel

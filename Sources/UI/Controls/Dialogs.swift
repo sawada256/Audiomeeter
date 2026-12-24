@@ -4,7 +4,7 @@ import AppKit
 /// Everything that opens on top of the mixer. One enum, so a dialog survives a language
 /// or skin change (the views are rebuilt, the stack is not) and never opens twice.
 enum MixerDialog: Hashable, Identifiable {
-    case eq(BusID), limiter(BusID)
+    case eq(BusID), limiter(BusID), meters(BusID)
     case inserts(InsertTarget), pluginPicker(InsertTarget, InsertPosition)
     case apps(StripID)
     case signalOrder, settings, guide
@@ -58,6 +58,7 @@ struct DialogOverlay: View {
         switch dialog {
         case .eq(let bus): EQWindowView(appState: appState, bus: bus)
         case .limiter(let bus): LimiterSettingsView(appState: appState, bus: bus)
+        case .meters(let bus): MetersView(appState: appState, bus: bus).id(bus)
         case .inserts(let target): InsertRackView(appState: appState, target: target)
         case .pluginPicker(let target, let position): PluginPickerView(appState: appState, target: target, position: position)
         case .apps(let strip): AppTrimView(appState: appState, strip: strip)

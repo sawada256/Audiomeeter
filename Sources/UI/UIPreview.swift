@@ -4,7 +4,7 @@ import AppKit
 /// Developer options of the UI preview (`--ui-preview`), which never starts the engine or
 /// saves settings:
 ///   --skin console|studio|live   --size 1260x780
-///   --show eq|limiter|inserts|picker|apps|order|settings:<page>|guide|macros|routing|diagnostics
+///   --show eq|limiter|meters|inserts|picker|apps|order|settings:<page>|guide|macros|routing|diagnostics
 ///   --layout 5,5,3                hardware inputs, A buses, virtual pairs
 ///   --demo                        sample levels and names instead of silence
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
@@ -45,6 +45,7 @@ import AppKit
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if let graph = find(EQGraph.GraphView.self) { graph.editor.layer = layer; graph.editor.selection = 1 } }
             }
         case "limiter": center.show(.limiter(.A1))
+        case "meters": center.show(.meters(.A1))
         case "inserts": center.show(.inserts(.bus(.A1)))
         case "picker": center.show(.inserts(.bus(.A1))); center.show(.pluginPicker(.bus(.A1), .pre))
         case "apps": center.show(.apps(.virtualVAIO))
@@ -153,7 +154,7 @@ import AppKit
         // Over a mixer key at the far left; it must not react while a dialog is open.
         let outside = NSPoint(x: 40, y: size.height / 2 - 20), title = { (height: CGFloat) in NSPoint(x: size.width / 2, y: size.height / 2 + height / 2 - 22) }
         let gain = state.strips[.hardware1]
-        for name in ["eq", "limiter", "inserts", "apps", "order", "guide", "settings"] {
+        for name in ["eq", "limiter", "meters", "inserts", "apps", "order", "guide", "settings"] {
             show(name); await settle()
             click(NSPoint(x: size.width / 2, y: size.height / 2)); await settle()
             check("\(name): click inside keeps it open", center.stack.count == 1)
@@ -170,6 +171,17 @@ import AppKit
         state.audioError = "test"; await settle(); click(title(100)); click(outside); await settle()
         check("error: click outside closes it", state.audioError == nil)
         check("mixer behind the dialogs unchanged", state.strips[.hardware1]?.gainDB == gain?.gainDB && state.strips[.hardware1]?.routing.a1 == gain?.routing.a1)
+        // Meters: captured while shown, nothing left running once hidden.
+        let analyzer = state.busAnalyzer, saved = MeterPreferences.shared.showsStripVU
+        MeterPreferences.shared.showsStripVU = true; await settle()
+        check("one VU session per visible bus", analyzer.sessionCount == state.visibleBuses.count)
+        show("meters"); await settle()
+        check("the meter dialog adds one session", analyzer.sessionCount == state.visibleBuses.count + 1)
+        center.close(); await settle()
+        check("closing it ends its session", analyzer.sessionCount == state.visibleBuses.count)
+        MeterPreferences.shared.showsStripVU = false; await settle()
+        check("hidden VU meters: no session, no timer, no captured bus", analyzer.sessionCount == 0 && !analyzer.isRunning && !analyzer.tap.isActive)
+        MeterPreferences.shared.showsStripVU = saved
         exit(failures == 0 ? 0 : 1)
     }
     private static var noise = (0..<960).map { _ in Float(0) }, brown: Float = 0
@@ -177,6 +189,11 @@ import AppKit
         for i in 0..<480 { let white = Float.random(in: -0.4...0.4); brown = brown * 0.97 + white * 0.12; noise[i * 2] = brown + white * 0.05; noise[i * 2 + 1] = brown * 0.8 - white * 0.05 }
         AppState.shared.spectrumCapture.write(bus: .A1, buffer: noise, frames: 480, sampleRate: 48000)
         let state = AppState.shared
+        // Every bus gets the same noise at its own level.
+        for (index, bus) in state.visibleBuses.enumerated() {
+            let gain = [Float(0.9), 0.3, 0, 0.6, 0.12, 1.3, 0.45, 0.2][index % 8]
+            state.engine.busAnalysisTap.write(bus: bus, noise.map { $0 * gain }, frames: 480)
+        }
         func level(_ rms: Float) -> MeterLevel {
             var value = MeterLevel()
             value.leftRMSDB = rms; value.rightRMSDB = rms - 1.5; value.leftPeakDB = rms + 7; value.rightPeakDB = rms + 5

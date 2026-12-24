@@ -29,6 +29,7 @@ public final class AppState: ObservableObject {
     // Meter readings (0...1 normalized for UI display)
     var spectrumCapture: SpectrumCapture { engine.spectrumCapture }
     let meterStore = MixerMeterStore()
+    private(set) lazy var busAnalyzer = BusAnalyzer(tap: engine.busAnalysisTap)
     public var stripMeters: [StripID: MeterLevel] {
         get { meterStore.frame.strips }
         set { meterStore.frame.strips = newValue }

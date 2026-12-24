@@ -89,6 +89,28 @@ import Foundation
         let padOutput = padEngine.renderOffline()[.A1]!
         let peak = stride(from:0,to:padOutput.count,by:2).max(by: { abs(padOutput[$0]) < abs(padOutput[$1]) })!
         precondition(peak/2 == 482, "Pitch PAD nominal delay must reach mixer output")
+        // The meters hear what leaves the bus: after fader, limiter, delay and Mute, and only on request.
+        let metered = AudiomeeterEngine(), tap = metered.busAnalysisTap
+        try metered.configureClock(rate: 96000, frames: 256)
+        for strip in StripID.allCases { metered.updateStripSettings(strip: strip) { $0.routing = RoutingMatrix(); $0.dynamics = DynamicsConfig() } }
+        metered.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true, b1: true) }
+        metered.updateBusSettings(bus: .A1) { $0.gainDB = -6 }
+        func cycle() -> [Float] { metered.feedOffline(.virtualVAIO, [Float](repeating: 0.5, count: 512)); return metered.renderOffline()[.A1]! }
+        for _ in 0..<8 { _ = cycle() }
+        precondition(!tap.isActive && tap.framesWritten(.A1) == 0, "Meters that nobody opened must cost nothing")
+        tap.setEnabled(true, bus: .A1)
+        var heard = [Float](repeating: 0, count: 8192), expected = [Float]()
+        for _ in 0..<4 { expected += cycle() }
+        let chunk = heard.withUnsafeMutableBufferPointer { tap.read(bus: .A1, into: $0.baseAddress!, maxFrames: 4096) }
+        precondition(chunk.frames == 1024 && chunk.sampleRate == 96000 && Array(heard.prefix(2048)) == expected && expected.last! > 0.2, "The tap must carry the bus output at the engine rate")
+        precondition(tap.framesWritten(.B1) == 0, "Only the opened bus is captured")
+        metered.updateBusSettings(bus: .A1) { $0.isMuted = true }
+        for _ in 0..<4 { _ = cycle() }
+        let muted = heard.withUnsafeMutableBufferPointer { tap.read(bus: .A1, into: $0.baseAddress!, maxFrames: 4096) }
+        precondition(muted.frames == 1024 && heard[2046] == 0, "A muted bus must read as silence")
+        tap.setEnabled(false, bus: .A1); _ = cycle()
+        precondition(tap.framesWritten(.A1) == 2048, "Closing the meters must stop the capture")
+        print("Bus analysis tap passed: final output, engine rate, on request only")
         print("Bus stages passed: PRE/FADER/POST constraints, limiter ceiling/bypass/indicator hold, actual mixer order")
     }
 }

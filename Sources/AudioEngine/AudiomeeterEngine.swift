@@ -36,7 +36,7 @@ final class InsertChainSnapshot {
 public final class AudiomeeterEngine {
     public static let shared = AudiomeeterEngine()
 
-    public private(set) var engineSampleRate: Double = 48000.0
+    public private(set) var engineSampleRate: Double = 48000.0 { didSet { busAnalysisTap.setSampleRate(engineSampleRate) } }
     public private(set) var bufferSize: UInt32 = 256
     public private(set) var isRunning: Bool = false
     public private(set) var deviceErrors: [String] = []
@@ -84,6 +84,9 @@ public final class AudiomeeterEngine {
     public weak var recorderPlayer: AudioRecorderPlayer?
 
     let spectrumCapture = SpectrumCapture()
+    /// Final output of each bus for the meters (VU, loudness, stereo image). Costs one
+    /// atomic load per bus while nothing looks at it.
+    let busAnalysisTap = BusAnalysisTap()
 
     // Runtime switches are atomics, so changing them never stops device IO.
     private let optionFlags = vm_counter_create()!
@@ -326,6 +329,7 @@ public final class AudiomeeterEngine {
     }
 
     private func resetClockProcessing() {
+        busAnalysisTap.markDiscontinuity()
         for (_, dsp) in stripDSPs { dsp.reset() }
         for (_, dsp) in busDSPs { dsp.reset() }
         let slots = inserts.values.flatMap { $0 }
@@ -1089,6 +1093,7 @@ public final class AudiomeeterEngine {
             )
             newMeter.limiterReductionDB = setting.isMuted ? 0 : (busDSPs[bus]?.limiterReductionDB ?? 0)
             realtimeBusMeters[bus] = newMeter
+            busAnalysisTap.write(bus: bus, bBuf, frames: clampedFrames)
 
             if dawOutputs[bus] != nil { dawRings[bus]?.write(from: bBuf, frameCount: clampedFrames) }
             // Route Bus samples to destination

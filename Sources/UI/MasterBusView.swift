@@ -29,6 +29,7 @@ struct BusStripView: View {
     @ObservedObject var appState: AppState
     let device: AudioDeviceInfo?
     @Environment(\.mixerLayout) private var layout
+    @ObservedObject private var meters = MeterPreferences.shared
     private var settings: BusSettings { appState.buses[busID] ?? BusSettings() }
 
     var body: some View {
@@ -50,6 +51,11 @@ struct BusStripView: View {
                                       toggle: { appState.setBusLimiter(bus: busID, enabled: !(settings.isLimiterEnabled ?? true)) },
                                       edit: { DialogCenter.shared.show(.limiter(busID)) })
                 }
+            }
+            if layout.vuRow {
+                StripVUMeter(analyzer: appState.busAnalyzer, bus: busID, configuration: meters.vu(busID), framesPerSecond: Int(appState.meterRefreshRate),
+                             open: { DialogCenter.shared.show(.meters(busID)) })
+                    .frame(height: MixerLayout.vuHeight).padding(.top, 1)
             }
             Spacer(minLength: 0)
             FaderSection(gainDB: Binding(get: { settings.gainDB }, set: { appState.setBusGain(bus: busID, gainDB: $0) }),

@@ -16,7 +16,7 @@ struct VMMenuLabel: View {
         HStack(spacing: 4) {
             if let systemImage { Image(systemName: systemImage).font(.system(size: 10)) }
             if centred { Spacer(minLength: 0) }
-            Text(text).font(font).lineLimit(1).truncationMode(.tail)
+            Text(text).font(font).lineLimit(1).minimumScaleFactor(0.82).truncationMode(.tail)
             Spacer(minLength: 0)
             Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(VMTheme.textSecondary)
         }
