@@ -18,12 +18,15 @@ build_driver() {
     local BUNDLE_ID="$4"
     local CHANNELS="$5"
     local DUPLEX="${6:-0}"
+    local ON_DEMAND="${7:-0}"
     local FACTORY_ID
     case "$DRIVER_NAME" in
         Audiomeeter) FACTORY_ID=3A38E842-3447-4944-9FC9-FEB812FEE231 ;;
         AudiomeeterAUX) FACTORY_ID=B5C8057E-5127-4D84-B70A-45372D02928C ;;
         AudiomeeterB1) FACTORY_ID=878BF115-78EA-44DD-8D88-9FDF4DB4DB89 ;;
         AudiomeeterB2) FACTORY_ID=A687868C-7BEA-4C5C-8A83-C7232B3A14D8 ;;
+        AudiomeeterAUX2) FACTORY_ID=CDEE24C9-520F-4924-82D1-BA9779715B04 ;;
+        AudiomeeterB3) FACTORY_ID=5BDDDB01-7BCF-430F-9FC0-BB085F0DF9E0 ;;
         *) echo "Unknown driver: $DRIVER_NAME" >&2; return 1 ;;
     esac
 
@@ -41,6 +44,7 @@ build_driver() {
         -DkPlugIn_BundleID="\"$BUNDLE_ID\"" \
         -DkNumber_Of_Channels=$CHANNELS \
         -DVM_DAW_DUPLEX=$DUPLEX \
+        -DVM_ON_DEMAND=$ON_DEMAND \
         -O2 -Wno-format-extra-args \
         "$DIR/BlackHoleCore.c" -o "$BUNDLE_NAME/Contents/MacOS/$DRIVER_NAME"
 
@@ -106,4 +110,12 @@ build_driver "AudiomeeterB1.driver" "AudiomeeterB1" "Audiomeeter B1" "local.audi
 # 4. Virtual Output 2: Audiomeeter B2 (Master Bus B2 -> Secondary Out / DAW In)
 build_driver "AudiomeeterB2.driver" "AudiomeeterB2" "Audiomeeter B2" "local.audiomeeter.driver.b2" 2
 
-echo "All 4 Audiomeeter Audio Drivers built successfully!"
+# Expansion devices. Installed like the others, but macOS sees them only while the app's
+# expansion mode has them published (VM_ON_DEMAND, see Sources/AudioEngine/VirtualDevicePublisher.swift).
+# 5. Virtual Input 3: Audiomeeter AUX2 (playback -> strip AUX2; its DAW capture side is B3)
+build_driver "AudiomeeterAUX2.driver" "AudiomeeterAUX2" "Audiomeeter AUX2" "local.audiomeeter.driver.aux2" 2 1 1
+
+# 6. Virtual Output 3: Audiomeeter B3 (Master Bus B3 -> virtual mic)
+build_driver "AudiomeeterB3.driver" "AudiomeeterB3" "Audiomeeter B3" "local.audiomeeter.driver.b3" 2 0 1
+
+echo "All 6 Audiomeeter Audio Drivers built successfully!"

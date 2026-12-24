@@ -8,7 +8,7 @@ Apple Silicon, macOS 14+. Packages require no build tools. Quit Audiomeeter and 
 
 Current `LOCAL-UNSIGNED` artifacts have no installer signature or notarization. If blocked, verify their trusted origin/hash, then use Open Anyway in System Settings → Privacy & Security when available. OS versions and managed-device policies may prevent overrides. Stop on malware/damage warnings. Do not disable Gatekeeper globally. See [Apple's instructions](https://support.apple.com/en-us/102445). Clean-machine package installation still needs final testing.
 
-Targets are `/Applications/Audiomeeter.app` and four Audiomeeter bundles in `/Library/Audio/Plug-Ins/HAL/`. Existing Audiomeeter files are backed up in `/Library/Application Support/Audiomeeter/InstallerBackups/`. BlackHole, other vendors' and earlier prototype HALs remain intact. Failure recovery may require manual backup restoration.
+Targets are `/Applications/Audiomeeter.app` and six Audiomeeter bundles in `/Library/Audio/Plug-Ins/HAL/` (Audiomeeter AUX2 and B3 do not appear as devices until the app's expansion mode is on). Existing Audiomeeter files are backed up in `/Library/Application Support/Audiomeeter/InstallerBackups/`. BlackHole, other vendors' and earlier prototype HALs remain intact. Failure recovery may require manual backup restoration.
 
 ## Source-install fallback
 
@@ -25,7 +25,7 @@ open /Applications/Audiomeeter.app
 
 The public repository can be cloned without authentication. Alternatively extract the corresponding-source tar.gz and run the final three commands there. Our source tar.gz includes pinned JUCE; GitHub's automatic Source code archives do not. A normal clone downloads JUCE on its first build.
 
-These scripts build from source, not a portable installation without developer tools. The app installer creates a backup. The driver installer requests administrator rights and replaces only four Audiomeeter HALs. Source-install backups live in `.build/installation-backup/`. Use a consistent signing identity for updates; ad-hoc signing or identity changes can require renewed permissions.
+These scripts build from source, not a portable installation without developer tools. The app installer creates a backup. The driver installer requests administrator rights and replaces only the six Audiomeeter HALs. Source-install backups live in `.build/installation-backup/`. Use a consistent signing identity for updates; ad-hoc signing or identity changes can require renewed permissions.
 
 ## First launch and permissions
 
@@ -35,4 +35,4 @@ Settings live in `~/Library/Application Support/Audiomeeter`; recordings in `~/M
 
 ## Removal and recovery
 
-Quit and move the app to Trash. With administrator rights, move only Audiomeeter.driver, AudiomeeterAUX.driver, AudiomeeterB1.driver and AudiomeeterB2.driver out of the HAL directory, then restart macOS. Do not remove other vendors' driver files. Restore saved app/HAL bundles to their original locations for recovery, checking ownership/permissions as administrator before rebooting. Back up settings and recordings separately as needed.
+Quit and move the app to Trash. With administrator rights, move only Audiomeeter.driver, AudiomeeterAUX.driver, AudiomeeterB1.driver, AudiomeeterB2.driver, AudiomeeterAUX2.driver and AudiomeeterB3.driver out of the HAL directory, then restart macOS. Do not remove other vendors' driver files. Restore saved app/HAL bundles to their original locations for recovery, checking ownership/permissions as administrator before rebooting. Back up settings and recordings separately as needed.

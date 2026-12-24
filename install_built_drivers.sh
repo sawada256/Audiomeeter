@@ -5,7 +5,7 @@ if [ "$(id -u)" != 0 ]; then exec sudo /bin/bash "$0"; fi
 TASK_PRODUCTS="$TASK_ROOT/.build/drivers"
 TASK_HAL=/Library/Audio/Plug-Ins/HAL
 TASK_BACKUP="$TASK_ROOT/.build/installation-backup/$(date +%Y%m%d-%H%M%S)-HAL"
-TASK_NAMES=(Audiomeeter AudiomeeterAUX AudiomeeterB1 AudiomeeterB2)
+TASK_NAMES=(Audiomeeter AudiomeeterAUX AudiomeeterB1 AudiomeeterB2 AudiomeeterAUX2 AudiomeeterB3)
 for TASK_NAME in "${TASK_NAMES[@]}"; do
     test -d "$TASK_PRODUCTS/$TASK_NAME.driver"
     /usr/bin/codesign --verify --deep --strict "$TASK_PRODUCTS/$TASK_NAME.driver"
@@ -38,4 +38,4 @@ for TASK_NAME in "${TASK_NAMES[@]}"; do
 done
 /usr/bin/killall coreaudiod || true
 trap - ERR
-printf 'Updated all four drivers. Backup: %s\n' "$TASK_BACKUP"
+printf 'Updated all six drivers. Backup: %s\n' "$TASK_BACKUP"

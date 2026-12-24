@@ -25,10 +25,10 @@ for kind in ['App','Drivers']:
             subprocess.run(['codesign','--verify','--deep','--strict',str(app)],check=True)
         else:
             hal=payload/'Library/Audio/Plug-Ins/HAL'
-            names=['Audiomeeter','AudiomeeterAUX','AudiomeeterB1','AudiomeeterB2']
+            names=['Audiomeeter','AudiomeeterAUX','AudiomeeterAUX2','AudiomeeterB1','AudiomeeterB2','AudiomeeterB3']
             assert sorted(p.name for p in hal.iterdir())==[name+'.driver' for name in names]
             factories=set()
-            for name,suffix,display in zip(names,['vaio','aux','b1','b2'],['Audiomeeter VAIO','Audiomeeter AUX','Audiomeeter B1','Audiomeeter B2']):
+            for name,suffix,display in zip(names,['vaio','aux','aux2','b1','b2','b3'],['Audiomeeter VAIO','Audiomeeter AUX','Audiomeeter AUX2','Audiomeeter B1','Audiomeeter B2','Audiomeeter B3']):
                 driver=hal/(name+'.driver'); info=plistlib.loads((driver/'Contents/Info.plist').read_bytes())
                 assert info['CFBundleIdentifier']==f'local.audiomeeter.driver.{suffix}'
                 assert info['CFBundleName']==display

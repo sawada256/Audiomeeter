@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 [ "${3:-/}" = / ] || exit 1
-for TASK_NAME in Audiomeeter AudiomeeterAUX AudiomeeterB1 AudiomeeterB2; do
+for TASK_NAME in Audiomeeter AudiomeeterAUX AudiomeeterB1 AudiomeeterB2 AudiomeeterAUX2 AudiomeeterB3; do
     TASK_BUNDLE="/Library/Audio/Plug-Ins/HAL/$TASK_NAME.driver"
     [ -d "$TASK_BUNDLE" ] && [ ! -L "$TASK_BUNDLE" ] || exit 1
     chown -R root:wheel "$TASK_BUNDLE"

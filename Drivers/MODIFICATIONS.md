@@ -7,9 +7,13 @@ Upstream: https://github.com/ExistentialAudio/BlackHole
 
 Modified for Audiomeeter in 2026:
 
-- Four independently named stereo endpoints: Audiomeeter VAIO, AUX, B1 and B2.
+- Independently named stereo endpoints: Audiomeeter VAIO, AUX, B1 and B2, plus
+  AUX2 and B3 for the app's expansion mode.
 - VAIO/B1 and AUX/B2 full-duplex DAW transports with independent rings.
 - Per-client application gain controls, safe client lifecycle and ring bounds.
+- AUX2 and B3 are built with VM_ON_DEMAND: their device is unpublished by default
+  and is added or removed at run time through a custom property on the plug-in
+  object. The choice is kept in the host's storage.
 - UID compatibility, separate plugin factory UUIDs and build/install scripts.
 
 These are source-built derivatives, not official BlackHole binaries. BlackHole

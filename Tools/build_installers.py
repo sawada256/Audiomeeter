@@ -4,7 +4,7 @@
 from pathlib import Path
 import argparse, hashlib, json, os, plistlib, shutil, subprocess, tempfile
 ROOT = Path(__file__).resolve().parent.parent
-DRIVERS = ['Audiomeeter','AudiomeeterAUX','AudiomeeterB1','AudiomeeterB2']
+DRIVERS = ['Audiomeeter','AudiomeeterAUX','AudiomeeterB1','AudiomeeterB2','AudiomeeterAUX2','AudiomeeterB3']
 def run(*args, **kwargs):
     subprocess.run([str(x) for x in args],cwd=ROOT,check=True,**kwargs)
 def components(payload, destination):
