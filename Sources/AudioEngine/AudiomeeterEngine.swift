@@ -169,10 +169,10 @@ public final class AudiomeeterEngine {
     private var busOutputDelays: [BusID: StereoDelayLine] = [:]
     private var playbackDelays: [BusID: StereoDelayLine] = [:]
     private let routeScratch = UnsafeMutablePointer<Float>.allocate(capacity: 8192)
-    private var graphRouting = [UInt16](repeating: 0, count: MixerTopology.nodes)
+    private var graphRouting = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
     /// Per strip (raw value), the buses it is routed to this cycle (bit = bus raw value).
-    private var cycleStripRoutes = [UInt16](repeating: 0, count: MixerTopology.strips)
-    private var graphSidechains = [UInt16](repeating: 0, count: MixerTopology.nodes)
+    private var cycleStripRoutes = [MixerTopology.Mask](repeating: 0, count: MixerTopology.strips)
+    private var graphSidechains = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
     private var renderGraph = SidechainRenderGraph(routingEdges: [], sidechainEdges: [])
     private var nodeLatencies = [Int](repeating: 0, count: MixerTopology.nodes)
     private var busManualLatencies = [Int](repeating: 0, count: MixerTopology.buses)
@@ -233,12 +233,12 @@ public final class AudiomeeterEngine {
             // One settings lookup per strip: each `dictionary[strip]?.routing[bus]` copied
             // the whole StripSettings (retaining its strings), 7x7 times here and twice
             // more per bus below, every cycle.
-            var routes: UInt16 = 0
+            var routes: MixerTopology.Mask = 0
             if let routing = realtimeStripSettings[strip]?.routing {
-                for bus in allBuses where routing[bus] { routes |= 1 << UInt16(bus.rawValue) }
+                for bus in allBuses where routing[bus] { routes |= 1 << bus.rawValue }
             }
             cycleStripRoutes[strip.rawValue] = routes
-            for bus in allBuses where routes & (1 << UInt16(bus.rawValue)) != 0 {
+            for bus in allBuses where routes & (1 << bus.rawValue) != 0 {
                 graphRouting[MixerTopology.node(strip)] |= 1 << MixerTopology.node(bus)
             }
         }
@@ -338,9 +338,9 @@ public final class AudiomeeterEngine {
     /// Latest insert latency among the sends into each node this cycle.
     private var partSendLatency = [Int](repeating: 0, count: MixerTopology.nodes)
     /// Per source node, the destinations whose send edge is in the render graph.
-    private var partEdgesAllowed = [UInt16](repeating: 0, count: MixerTopology.nodes)
+    private var partEdgesAllowed = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
     /// Nodes that receive at least one send this cycle.
-    private var partReceivers: UInt16 = 0
+    private var partReceivers: MixerTopology.Mask = 0
     /// Set for the cycle when any insert routes a part, so the clear and the
     /// per-node add cost nothing in the ordinary case.
     private var cycleHasPartSends = false
@@ -995,12 +995,12 @@ public final class AudiomeeterEngine {
                 let alignRoutes = latencyCompensation || sidechainAlignment
                 var incomingLatency = 0
                 if alignRoutes {
-                    for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << UInt16(bus.rawValue)) != 0 {
+                    for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << bus.rawValue) != 0 {
                         incomingLatency = max(incomingLatency, nodeLatencies[MixerTopology.node(strip)])
                     }
                 }
                 memset(bBuf, 0, clampedFrames * 8)
-                for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << UInt16(bus.rawValue)) != 0 {
+                for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << bus.rawValue) != 0 {
                     let delay = alignRoutes ? incomingLatency - nodeLatencies[MixerTopology.node(strip)] : 0
                     if delay == 0, let source = stripMixBuffers[strip] {
                         vDSP_vadd(bBuf, 1, source, 1, bBuf, 1, vDSP_Length(clampedFrames * 2))

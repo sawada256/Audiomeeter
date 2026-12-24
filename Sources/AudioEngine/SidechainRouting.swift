@@ -3,6 +3,9 @@ import Foundation
 /// Node layout shared by the render graph, latency arrays and node masks:
 /// seven input strips (raw values 0...6) followed by seven output buses.
 enum MixerTopology {
+    /// One bit per node. 32 bits leave headroom: with 16 nodes in a UInt16,
+    /// `(1 << nodes) - 1` would shift the bit out and trap on the subtraction.
+    typealias Mask = UInt32
     static let strips = 7, buses = 7, nodes = 14
     static func node(_ strip: StripID) -> Int { strip.rawValue }
     static func node(_ bus: BusID) -> Int { strips + bus.rawValue }
@@ -11,8 +14,8 @@ enum MixerTopology {
     }
     /// Nodes reachable from `start` over `edges` (bitmask per node). Fixed-size and
     /// allocation-free, so the render callback can use it.
-    static func reachable(from start: Int, _ edges: [UInt16]) -> UInt16 {
-        var reach = edges[start], previous: UInt16 = 0
+    static func reachable(from start: Int, _ edges: [Mask]) -> Mask {
+        var reach = edges[start], previous: Mask = 0
         while reach != previous {
             previous = reach
             for node in 0..<nodes where reach & (1 << node) != 0 { reach |= edges[node] }
@@ -21,8 +24,8 @@ enum MixerTopology {
     }
     /// Strip routes plus para-out sends, the edges that must stay acyclic: a send
     /// is an ordinary mixer edge, and the render order has no way to cut one.
-    static func routingEdges(strips: [StripID: StripSettings], inserts: [InsertTarget: [InsertConfig]]) -> [UInt16] {
-        var edges = [UInt16](repeating: 0, count: nodes)
+    static func routingEdges(strips: [StripID: StripSettings], inserts: [InsertTarget: [InsertConfig]]) -> [Mask] {
+        var edges = [Mask](repeating: 0, count: nodes)
         for strip in StripID.allCases {
             for bus in BusID.allCases where strips[strip]?.routing[bus] == true { edges[node(strip)] |= 1 << node(bus) }
         }
@@ -33,7 +36,7 @@ enum MixerTopology {
         }
         return edges
     }
-    static func isAcyclic(_ edges: [UInt16]) -> Bool {
+    static func isAcyclic(_ edges: [Mask]) -> Bool {
         (0..<nodes).allSatisfy { reachable(from: $0, edges) & (1 << $0) == 0 }
     }
 }
@@ -42,13 +45,13 @@ enum MixerTopology {
 /// `rebuild` works in place on preallocated arrays, so the render callback can
 /// update the graph after a routing change without allocating.
 struct SidechainRenderGraph {
-    private(set) var routingEdges: [UInt16]
-    private(set) var sidechainEdges: [UInt16]
+    private(set) var routingEdges: [MixerTopology.Mask]
+    private(set) var sidechainEdges: [MixerTopology.Mask]
     private(set) var order: [Int]
-    private var feedbackEdges: [UInt16]
-    private var reachable: [UInt16]
-    private var forward: [UInt16]
-    private var incoming: [UInt16]
+    private var feedbackEdges: [MixerTopology.Mask]
+    private var reachable: [MixerTopology.Mask]
+    private var forward: [MixerTopology.Mask]
+    private var incoming: [MixerTopology.Mask]
 
     static func node(_ target: InsertTarget) -> Int {
         switch target { case .strip(let strip): return MixerTopology.node(strip); case .bus(let bus): return MixerTopology.node(bus) }
@@ -56,15 +59,15 @@ struct SidechainRenderGraph {
     static func target(_ node: Int) -> InsertTarget {
         node < MixerTopology.strips ? .strip(StripID(rawValue: node)!) : .bus(BusID(rawValue: node - MixerTopology.strips)!)
     }
-    init(routingEdges: [UInt16], sidechainEdges: [UInt16]) {
-        let empty = [UInt16](repeating: 0, count: MixerTopology.nodes)
+    init(routingEdges: [MixerTopology.Mask], sidechainEdges: [MixerTopology.Mask]) {
+        let empty = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
         self.routingEdges = empty; self.sidechainEdges = empty; feedbackEdges = empty
         reachable = empty; forward = empty; incoming = empty
         order = []; order.reserveCapacity(MixerTopology.nodes)
         rebuild(routing: routingEdges, sidechains: sidechainEdges)
     }
-    func matches(routing: [UInt16], sidechains: [UInt16]) -> Bool { routing == routingEdges && sidechains == sidechainEdges }
-    mutating func rebuild(routing: [UInt16], sidechains: [UInt16]) {
+    func matches(routing: [MixerTopology.Mask], sidechains: [MixerTopology.Mask]) -> Bool { routing == routingEdges && sidechains == sidechainEdges }
+    mutating func rebuild(routing: [MixerTopology.Mask], sidechains: [MixerTopology.Mask]) {
         let count = MixerTopology.nodes
         for i in 0..<count {
             routingEdges[i] = i < routing.count ? routing[i] : 0
@@ -89,17 +92,17 @@ struct SidechainRenderGraph {
                 incoming[destination] |= 1 << source
             }
         }
-        var remaining: UInt16 = (1 << UInt16(count)) - 1
+        var remaining: MixerTopology.Mask = (1 << count) - 1
         order.removeAll(keepingCapacity: true)
         while remaining != 0 {
             var next = -1
             for candidate in 0..<count where remaining & (1 << candidate) != 0 && incoming[candidate] & remaining == 0 { next = candidate; break }
             precondition(next >= 0, "Mixer graph must be acyclic after cutting feedback sidechains")
-            order.append(next); remaining &= ~(1 << UInt16(next))
+            order.append(next); remaining &= ~(1 << next)
         }
     }
     init(strips: [StripID: StripSettings], inserts: [InsertTarget: [InsertConfig]]) {
-        var routing = [UInt16](repeating: 0, count: MixerTopology.nodes), sidechains = routing
+        var routing = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes), sidechains = routing
         for strip in StripID.allCases {
             for bus in BusID.allCases where strips[strip]?.routing[bus] == true {
                 routing[MixerTopology.node(strip)] |= 1 << MixerTopology.node(bus)

@@ -120,7 +120,7 @@ import Foundation
         engine.inserts[.strip(.virtualAUX)] = [try stemInsert(routes: [.strip(.virtualVAIO)], frames: frames)]
         let result = impulses(engine)
         assertImpulses(result[.A1]!, [(Int(frames), 0.4)], message: "main output survives a refused looping send")
-        var edges = [UInt16](repeating: 0, count: MixerTopology.nodes)
+        var edges = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
         edges[MixerTopology.node(.virtualVAIO)] = 1 << MixerTopology.node(.virtualAUX)
         precondition(MixerTopology.isAcyclic(edges))
         edges[MixerTopology.node(.virtualAUX)] = 1 << MixerTopology.node(.virtualVAIO)
