@@ -868,6 +868,25 @@ public final class AudiomeeterEngine {
         }
     }
 
+    /// Mute gain last applied per graph node (render callback only).
+    private var muteGains = [Float](repeating: 1, count: MixerTopology.nodes)
+    /// Mute stays authoritative over post-fader plugin tails, but the block in which
+    /// it changes is faded. Zeroing that block outright threw away the fader's own
+    /// ramp and cut the signal from full level to silence in one sample (a click).
+    @inline(__always) private func applyMute(_ muted: Bool, node: Int, buffer: UnsafeMutablePointer<Float>, frames: Int) {
+        let current = muteGains[node], target: Float = muted ? 0 : 1
+        if current == target {
+            if muted { memset(buffer, 0, frames * 8) }
+            return
+        }
+        let step = (target - current) / Float(frames)
+        for frame in 0..<frames {
+            let gain = current + step * Float(frame + 1)
+            buffer[frame * 2] *= gain; buffer[frame * 2 + 1] *= gain
+        }
+        muteGains[node] = target
+    }
+
     /// Core mixing and processing loop
     private func processMasterCycle(inputData: UnsafePointer<AudioBufferList>?, outputData: UnsafeMutablePointer<AudioBufferList>?) {
         let cycleStart = mach_absolute_time()
@@ -1001,7 +1020,7 @@ public final class AudiomeeterEngine {
                 }
                 currentPans[strip] = pan
                 nodeLatencies[node] = processInserts(chains, target: .strip(strip), position: .post, buffer: mixBuf, upstream: preLatency + (strip.isVirtual ? 0 : InputPadDSP.latencyFrames(mode: setting.padMode ?? .colorPan, smooth: setting.pitchSmooth ?? false, rate: Float(engineSampleRate))), frames: clampedFrames, alignSidechains: sidechainAlignment)
-                if effectivelyMuted { memset(mixBuf, 0, clampedFrames * 8) }
+                applyMute(effectivelyMuted, node: node, buffer: mixBuf, frames: clampedFrames)
                 // Unrouted (e.g. hidden) strips skip the history so its memory is never committed.
                 let routed = cycleStripRoutes[node] != 0
                 if stripNeedsHistory[node] || (routed && (latencyCompensation || sidechainAlignment)) { stripHistories[strip]?.write(mixBuf, frames: clampedFrames) }
@@ -1068,7 +1087,7 @@ public final class AudiomeeterEngine {
                 busDelays[bus]?.process(bBuf, frames: clampedFrames, delay: manualDelay)
                 nodeLatencies[node] = processedLatency + manualDelay
                 // Mute remains authoritative even when a post-fader plugin emits tails.
-                if setting.isMuted { memset(bBuf, 0, clampedFrames * 8) }
+                applyMute(setting.isMuted, node: node, buffer: bBuf, frames: clampedFrames)
             }
         }
         // Next cycle: keep delay history only for strips some route actually delays.
