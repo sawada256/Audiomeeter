@@ -31,7 +31,7 @@ These scripts build from source, not a portable installation without developer t
 
 Allow microphone access. Media-key capture needs Accessibility permission for Audiomeeter itself; launch at login may require OS approval. Select hardware output A1 and Audiomeeter VAIO/AUX inputs. Then choose the Audiomeeter devices as outputs/inputs in macOS, calling apps and your DAW. See [first sound and DAW routing](USAGE.en.md).
 
-Settings live in `~/Library/Application Support/Audiomeeter`; recordings in `~/Music/AudiomeeterRecordings`. Updates preserve these. Japanese is the default; select English in Audio Settings → 言語 / Language.
+Settings live in `~/Library/Application Support/Audiomeeter`; recordings in `~/Music/AudiomeeterRecordings`. Updates preserve these. Japanese is the default; select English in Settings (設定) → General (一般) → 言語 / Language.
 
 ## Removal and recovery
 

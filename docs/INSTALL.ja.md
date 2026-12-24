@@ -31,7 +31,7 @@ open /Applications/Audiomeeter.app
 
 本体を開きマイク許可を与えます。音量キー捕捉にはAudiomeeter自身へのアクセシビリティ許可、ログイン時起動にはOS側の許可が必要になる場合があります。A1に物理出力、VAIO/AUXにAudiomeeter VAIO/AUXを選び、macOS・通話アプリ・DAW側でも出力先・入力にAudiomeeterの各デバイスを選びます。[音出しとDAWの手順](USAGE.ja.md)。
 
-設定は `~/Library/Application Support/Audiomeeter`、録音は `~/Music/AudiomeeterRecordings`。更新でこれらを削除しません。日本語が初期値で、オーディオ設定の「言語 / Language」から英語へ切り替えます。
+設定は `~/Library/Application Support/Audiomeeter`、録音は `~/Music/AudiomeeterRecordings`。更新でこれらを削除しません。日本語が初期値で、「設定 → 一般」の「言語 / Language」から英語へ切り替えます。
 
 ## 削除・復旧
 

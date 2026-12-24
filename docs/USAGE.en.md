@@ -24,7 +24,7 @@ Right-click INSERT to open the rack, scan installed plugins and select an ARM64 
 
 Each plugin runs in its own process ("AM Plugin Worker" in Activity Monitor). It never appears in the Dock or the app switcher, even while its editor is open. If an editor ends up behind other windows, press Edit again to bring it to the front. ⌘W and ⌘Q only hide the editor; the plugin keeps running. The rack shows when a plugin is slow to load, and latency-matched dry audio passes meanwhile. If a plugin is waiting in a window of its own, such as an activation dialog, Edit brings that window to the front. A crashed plugin restarts automatically, but not after three failures in a row; use Reload to start it again.
 
-Left-click the INSERT heading to bypass the chain (choose full or soft for this in Audio Settings → Latency compensation; the default is full, and either way the plugins stay loaded); left-click an effect preview to bypass that effect; right-click it to open its editor. Use the rack to add, remove, reorder or edit effects. These edits and sidechain changes apply without stopping audio.
+Left-click the INSERT heading to bypass the chain (choose full or soft for this in Settings → Plugins; the default is full, and either way the plugins stay loaded); left-click an effect preview to bypass that effect; right-click it to open its editor. Use the rack to add, remove, reorder or edit effects. These edits and sidechain changes apply without stopping audio.
 
 ### Para-out (sending each stem to its own bus)
 
@@ -42,13 +42,23 @@ The destination bus receives a part in the **same block** as the insert that pro
 
 An input strip (for example AUX) can also be a destination. The part joins that strip's input and goes through its EQ, inserts and A1–B2 routing, so you can, for example, send only the vocals to AUX, process them with AUX's inserts and output them on B1. Combinations that would form a loop (such as two inserts sending to each other's strips) cannot be selected.
 
-There are two bypass kinds. **Soft** (gray) uses the plugin's own VST3 bypass (or latency-matched dry audio) and keeps delay compensation unchanged. **Full** (black) removes the plugin from the path and its latency from compensation. Choose the click behavior under Audio Settings → Latency; Option-click uses the other kind. The rack also sets MIDI input to the plugin (off, all channels or one channel) and MIDI assignment of parameters. Crashed or overloaded plugins restart automatically by default (up to three times per minute). Closing an editor leaves processing active. Crashes/timeouts fall back to bypass; isolation is not a security sandbox or a guarantee against excessive CPU use.
+There are two bypass kinds. **Soft** (gray) uses the plugin's own VST3 bypass (or latency-matched dry audio) and keeps delay compensation unchanged. **Full** (black) removes the plugin from the path and its latency from compensation. Choose the click behavior under Settings → Plugins; Option-click uses the other kind. The rack also sets MIDI input to the plugin (off, all channels or one channel) and MIDI assignment of parameters. Crashed or overloaded plugins restart automatically by default (not after three failures in a row). Closing an editor leaves processing active. Crashes/timeouts fall back to bypass; isolation is not a security sandbox or a guarantee against excessive CPU use.
 
 Sidechains can be unassigned (silence), an input or an output bus. Acyclic routes use the same block; cyclic routes use the preceding block. Block duration is `1000 × frames / sampleRate` ms (about 5.33 ms at 48 kHz/256 frames). Optional main/sidechain alignment delays the main signal to reduce their time difference. Plugin lookahead is additional latency.
 
 ## Settings and latency
 
-Audio settings expose sample rate, buffer size, channel mapping and delay compensation. "Hardware inputs" (3–5) and "Physical output buses" (A1–A3 to A1–A5) set the mixer size; hidden strips and buses release their devices and keep their assignment. Inputs and outputs on the A1 device itself are read and written directly in the master callback, without rings or clock correction. Smaller buffers reduce latency but increase CPU/dropout risk; hardware may restrict supported values. Select left/right channels from the device's advertised channel count. Mappings are currently saved per bus, not as per-device presets.
+Settings are grouped into Appearance, General, Audio, Channel Layout, Channel Mapping, Latency, Plugins, Keys and Scrolling, Mini Mixer and MIDI. Sample rate and buffer size are under Audio.
+
+Channel Layout offers Balanced (5 inputs, 5 outputs), Large (7 and 7) and Expanded (8 and 8), or separate choices for hardware inputs (3–5), physical output buses (A1–A3 to A1–A5) and virtual pairs (2–3). The third pair adds the virtual input AUX2 and the virtual output B3; the devices Audiomeeter AUX2 / B3 exist in macOS only meanwhile. They require one installation of the newer driver package that contains them. Hidden strips and buses release their devices and keep their assignment. Inputs and outputs on the A1 device itself are read and written directly in the master callback, without rings or clock correction. Smaller buffers reduce latency but increase CPU/dropout risk; hardware may restrict supported values. Select left/right channels from the device's advertised channel count under Channel Mapping or, for multichannel devices, below the bus header. Mappings are currently saved per bus, not as per-device presets.
+
+### Low-latency mode
+
+Switch it with "Low latency" in the top bar or under Settings → Audio. It shortens the buffer of every device in use (16, 32, 64 or 128 samples, kept within what each device accepts) and reduces the reserve between devices to the minimum. Limiter lookahead and output-bus alignment pause meanwhile. Switching it off restores your settings.
+
+The page estimates the delay, split into input device, handover, plugins and compensation, and output device (A1). Measured through two linked virtual devices at 48 kHz, the round trip was 53.7 ms in normal mode with 512 samples, and 5.3 ms at 64 and 3.3 ms at 32 samples in low-latency mode. Real hardware adds its own conversion time. An input on the A1 device needs no handover and is fastest; each VST3 adds at least one block. If audio drops out, choose the next larger buffer. The handover reserve also grows by itself when a dropout is detected.
+
+### Compensation
 
 Output-bus alignment delays faster buses to match the slowest plugin path. Disable it for independent low-latency monitoring. Plugin latency is shown in samples and milliseconds. Automatic device recovery and launch at login are configurable. The engine stops before the Mac sleeps; after wake it re-reads the device list, rebuilds every input and output stream and resets the plugins' internal buffers. "Restart Audio Engine" performs the same rebuild and also relaunches the plugin worker processes, matching an app relaunch.
 
@@ -80,13 +90,22 @@ Menu → "Macro Buttons and Scenes…" creates buttons like the original Macro B
 
 ## MIDI controllers
 
-Use Audio Settings → MIDI to assign knobs, faders, buttons and pads to mixer controls. Add an assignment, choose its target and control, press Learn and move the control. A fader's right-click menu also offers MIDI Learn.
+Use Settings → MIDI to assign knobs, faders, buttons and pads to mixer controls. Add an assignment, choose its target and control, press Learn and move the control. A fader's right-click menu also offers MIDI Learn.
 
 - Targets: input strips (fader, Mute/Solo, A1–B2 routing, PAN, PAD X/Y, COMP/GATE, 3-band EQ), output buses (fader, Mute, EQ, LIMIT), the recorder (record, play/pause, stop), VST3 parameters (from the list, or the one last moved in the plugin editor), macro buttons and scene recall.
 - Messages: CC, notes and pitch bend (Mackie-style 14-bit faders), from every connected MIDI input.
 - Value formats: absolute, relative (1/127, two's complement) and relative (64 center). Absolute controls with Pickup take effect only after reaching the current value.
 - Buttons: toggle on each press, or follow the value (127 = ON).
 - MIDI feedback to motor faders or LEDs is not implemented yet.
+
+## Meters and music analysis
+
+An analog VU meter sits between LIMIT and the fader of each output bus. Hide it under Settings → Appearance; nothing is computed while it is hidden. Click it to open the meter page, where the buttons at the top select the bus.
+
+- **VU**: choose the 0 VU reference, the pad and the needle ballistics.
+- **Loudness**: momentary, short-term and integrated LUFS, range (LRA), true peak and the distance to a chosen target.
+- **Levels, stereo, spectrum**: peak/RMS, image and phase correlation, and frequency content.
+- **BPM / KEY / TUNER**: tempo and key appear after about five seconds of music. Double and half tempo are listed too, and the key comes with its Camelot number for DJs. Click the row to start afresh. The tuner reacts to single notes, not chords (A4 = 440 Hz). All of these are estimates and can be wrong for pieces with free tempo or key changes.
 
 ## EQ, pads and output modes
 

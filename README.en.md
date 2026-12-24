@@ -17,7 +17,7 @@ Get the installers from [Releases](https://github.com/sawada256/Audiomeeter/rele
 | File | Contents |
 |---|---|
 | `Audiomeeter-App-*.pkg` | The app (`/Applications/Audiomeeter.app`) and VST3 host |
-| `Audiomeeter-Drivers-*.pkg` | Dedicated virtual devices **Audiomeeter VAIO / AUX / B1 / B2** (Core Audio HAL drivers) |
+| `Audiomeeter-Drivers-*.pkg` | Dedicated virtual devices **Audiomeeter VAIO / AUX / B1 / B2**, plus **AUX2 / B3** for the expanded layout (Core Audio HAL drivers) |
 
 1. Quit Audiomeeter and audio apps (calling apps, DAWs).
 2. Open `Audiomeeter-App-*.pkg` and install.
@@ -38,7 +38,7 @@ Current packages are **test builds without signing or Apple notarization**. If m
 │ INPUT 1  │ INPUT 2  │ INPUT 3  │ (system) │ (calls)  │  A1  A2  A3   B1  B2       │
 │ PAD      │ PAD      │ PAD      │ EQ 3band │ EQ 3band │  device / Mac volume bar   │
 │ COMP/GATE│ COMP/GATE│ COMP/GATE│ KARAOKE  │ KARAOKE  │  MODE / Mute / INSERT      │
-│ INSERTS  │ INSERTS  │ INSERTS  │ APPS     │ APPS     │  EQ (6-band) / LIMIT       │
+│ INSERTS  │ INSERTS  │ INSERTS  │ APPS     │ APPS     │  EQ / LIMIT / analog VU     │
 │ [A1..A3] │ [A1..A3] │ [A1..A3] │ INSERTS  │ INSERTS  │                            │
 │ [B1][B2] │ [B1][B2] │ [B1][B2] │ PAN      │ PAN      │                            │
 │ Mute/Solo│ Mute/Solo│ Mute/Solo│ Mute/Solo│ Mute/Solo│                            │
@@ -46,15 +46,18 @@ Current packages are **test builds without signing or Apple notarization**. If m
 └──────────┴──────────┴──────────┴──────────┴──────────┴────────────────────────────┘
 ```
 
-Use 3–5 hardware inputs and A1–A3 up to A1–A5 (Audio Settings → Engine).
+Use 3–5 hardware inputs and A1–A3 up to A1–A5 (Settings → Channel Layout). "Expanded" adds the virtual input AUX2 and the virtual output B3, for 8 inputs and 8 outputs.
+
+Three skins are available: Console, Studio Desk and Live (Settings → Appearance → Skin).
 
 ## Features
 
 ### Mixer and routing
-- **Inputs**: 3–5 hardware inputs and two virtual inputs (**VAIO** = Mac system audio, **AUX** = calling apps and others).
-- **Outputs**: physical A1–A5 (speakers, headphones) and virtual B1/B2 (mixes for streaming, calling and recording apps). **A1 is the master clock.**
+- **Inputs**: 3–5 hardware inputs and two or three virtual inputs (**VAIO** = Mac system audio, **AUX** = calling apps and others, **AUX2** = expanded layout only).
+- **Outputs**: physical A1–A5 (speakers, headphones) and virtual B1/B2 (mixes for streaming, calling and recording apps; also B3 in the expanded layout). **A1 is the master clock.**
 - Per-input `A1–A5`, `B1`, `B2` buttons send any input to any output; a **routing matrix** window shows everything at once.
-- Left/right channels are selectable per input and output (the same channel for both gives mono).
+- Left/right channels are selectable per input and output (the same channel for both gives mono); for multichannel devices also below the bus header.
+- **Low-latency mode**: the "Low latency" button in the top bar shortens the buffers and the reserve between devices to the minimum. Settings show where the delay comes from.
 - Independently clocked devices are synchronized by adaptive clock correction and sample-rate conversion. Inputs and extra output channels on the A1 device itself are read and written directly in the A1 callback, without correction.
 - Unplugged devices and stalled audio are detected and reconnected automatically.
 
@@ -65,7 +68,8 @@ Use 3–5 hardware inputs and A1–A3 up to A1–A5 (Audio Settings → Engine).
 
 ### Output buses
 - Mode (Normal / Mix Down / Mono), Mute, gain and extra delay for device alignment.
-- **6-band parametric EQ** with three presets and an overlaid spectrum analyzer.
+- **Parametric EQ** edited directly on its graph: up to 12 bands each for the stereo signal, MID and SIDE, with a spectrum overlay, undo, compare and band listening.
+- **Analog VU meter** between LIMIT and the fader (hiding it also stops its processing).
 - **Limiter** (threshold, ceiling, 0–20 ms lookahead).
 - Selectable signal order (EQ before or after the inserts, before or after the limiter).
 - Under each bus header, the assigned device's **macOS output volume bar** and mute — the Mac volume is applied last, so this is where to check it.
@@ -91,6 +95,10 @@ Use 3–5 hardware inputs and A1–A3 up to A1–A5 (Audio Settings → Engine).
 - **Scenes**: save and recall routing, levels, Mute/Solo, EQ, dynamics and insert states together, with a selectable recall scope and JSON export/import.
 - **Hotkeys** and the Mac **volume keys** drive faders; a floating **mini mixer** shows faders, meters and per-app volume.
 - **Diagnostics** window: load, deadline overruns, per-path mode, buffer state, clock correction and latency, per-plugin processing time and restarts, recording drops.
+
+### Metering and music analysis
+- Click a VU meter to open the **meter page**: VU, peak/RMS, loudness (LUFS, LRA, true peak), stereo image and phase correlation, and spectrum side by side.
+- **Tempo, key and tuner**: estimates the BPM and key (with Camelot number) of what is playing and shows the pitch of single notes.
 
 ### Recording and playback
 - Record any bus or input to WAV (16/24/32-bit float) or AAC (128–320 kbps).
@@ -121,7 +129,7 @@ See the [user guide](docs/USAGE.en.md) for DAW setups.
 ## Troubleshooting
 
 - **No sound**: check input/output Mute, the A1 device, the Mac volume bar under the bus header (0% or muted is silent), and that "Mac output" at the top is Audiomeeter VAIO. Menu → "Diagnostics…" shows the state of every path.
-- **Dropouts**: increase the buffer size in Audio Settings.
+- **Dropouts**: increase the buffer size under Settings → Audio. In low-latency mode, switch it off or choose the next larger low-latency buffer.
 - **Dedicated devices missing**: restart the Mac after installing the driver package.
 - Report problems or ideas in [Issues](https://github.com/sawada256/Audiomeeter/issues).
 
