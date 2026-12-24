@@ -1,6 +1,71 @@
 import Foundation
+import CoreAudio
 @main struct BusRoutingTests {
+    /// Channels outside the layout: no audio through them, no influence on the visible
+    /// ones, and an unchanged result once they are shown again.
+    static func hiddenChannels() throws {
+        let engine = AudiomeeterEngine()
+        try engine.configureClock(rate: 48000, frames: 256)
+        func reset() { for strip in StripID.allCases { engine.updateStripSettings(strip: strip) { $0 = StripSettings() } } }
+        let tone = [Float](repeating: 0.1, count: 512)
+        func settle(_ strips: [StripID]) -> [BusID: Float] {
+            var last: [BusID: Float] = [:]
+            for _ in 0..<8 { for strip in strips { engine.feedOffline(strip, tone) }; last = engine.renderOffline().mapValues { $0.last! } }
+            return last
+        }
+        func near(_ a: Float?, _ b: Float) -> Bool { abs(a! - b) < 0.0001 }
+        let expansion = ChannelLayout().hiddenTargets.subtracting([.strip(.hardware4), .strip(.hardware5), .bus(.A4), .bus(.A5)])
+        precondition(expansion == [.strip(.virtualAUX2), .bus(.B3)])
+
+        reset()
+        engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true, b3: true) }
+        engine.updateStripSettings(strip: .virtualAUX2) { $0.routing = RoutingMatrix(a1: true, b1: true); $0.isSolo = false }
+        engine.updateStripSettings(strip: .hardware1) { $0.deviceUID = "AudiomeeterB3_UID"; $0.routing = RoutingMatrix(a2: true) }
+        engine.updateBusSettings(bus: .B3) { $0.limiterLookaheadMS = 10 }
+        var out = settle([.virtualVAIO, .virtualAUX2])
+        precondition(near(out[.A1], 0.2) && near(out[.B1], 0.1) && near(out[.B3], 0.1) && near(out[.A2], 0.1), "Shown: \(out)")
+        precondition(engine.compensationSamples(target: .bus(.A1)) == 480)
+
+        engine.hiddenTargets = expansion
+        precondition(engine.hiddenTargets == expansion)
+        engine.updateStripSettings(strip: .virtualAUX2) { $0.isSolo = true }
+        out = settle([.virtualVAIO, .virtualAUX2])
+        precondition(near(out[.A1], 0.1) && out[.B1] == 0 && out[.B3] == 0, "A hidden strip is silent and its Solo is ignored: \(out)")
+        precondition(out[.A2] == 0, "Nothing may pass through a hidden bus's internal return")
+        precondition(engine.compensationSamples(target: .bus(.A1)) == 0 && engine.nodeLatency(.bus(.B3)) == 0, "A hidden bus must not delay the others")
+        precondition(engine.getStripMeter(strip: .virtualAUX2) == MeterLevel() && engine.getBusMeter(bus: .B3) == MeterLevel())
+
+        engine.hiddenTargets = []
+        engine.updateStripSettings(strip: .virtualAUX2) { $0.isSolo = false }
+        out = settle([.virtualVAIO, .virtualAUX2])
+        precondition(near(out[.A1], 0.2) && near(out[.B1], 0.1) && near(out[.B3], 0.1) && near(out[.A2], 0.1), "Shown again: \(out)")
+
+        // Releasing and restoring the device, as the layout setting does.
+        let device = AudioDeviceInfo(id: 4242, name: "Interface", uid: "interface", inChannels: 2, outChannels: 2, sampleRate: 48000)
+        engine.setOfflineMaster(4242) // Same device as A1: served directly, so no HAL device is opened.
+        reset()
+        engine.updateStripSettings(strip: .virtualAUX2) { $0.routing = RoutingMatrix(a1: true) }
+        func renderDevice() -> Float {
+            var input = [Float](repeating: 0.1, count: 512), output = [Float](repeating: 0, count: 512)
+            input.withUnsafeMutableBytes { i in output.withUnsafeMutableBytes { o in
+                var source = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 2048, mData: i.baseAddress))
+                var sink = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 2048, mData: o.baseAddress))
+                engine.renderOfflineDevice(input: &source, output: &sink)
+            } }
+            return output.last!
+        }
+        engine.assignInputDevice(strip: .virtualAUX2, device: device)
+        for _ in 0..<3 { _ = renderDevice() }
+        precondition(near(renderDevice(), 0.1), "Any device can feed AUX2")
+        engine.hiddenTargets = expansion; engine.assignInputDevice(strip: .virtualAUX2, device: nil)
+        precondition(renderDevice() == 0 && !engine.hasFailedStreams)
+        engine.hiddenTargets = []; engine.assignInputDevice(strip: .virtualAUX2, device: device)
+        for _ in 0..<3 { _ = renderDevice() }
+        precondition(near(renderDevice(), 0.1), "Showing AUX2 again restores its input")
+        print("Hidden AUX2/B3 pass no audio, ignore Solo and latency, and come back unchanged")
+    }
     static func main() throws {
+        try hiddenChannels()
         precondition(InternalBusRouting.source("VoicemeeterB1_UID") == .B1)
         precondition(InternalBusRouting.source("VoicemeeterB2_UID") == .B2)
         precondition(StereoPanControl.normalized(-0.000001) == 0)

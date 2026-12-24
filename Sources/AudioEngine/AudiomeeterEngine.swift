@@ -62,6 +62,8 @@ public final class AudiomeeterEngine {
     /// Strips skipped as idle last cycle; their DSP is reset when they resume.
     private var stripWasIdle = [Bool](repeating: false, count: MixerTopology.strips)
     private var directOutputs = [Bool](repeating: false, count: MixerTopology.buses)
+    /// Buses skipped as hidden last cycle; their DSP is reset when they return.
+    private var busWasHidden = [Bool](repeating: false, count: MixerTopology.buses)
 
     // Output Buses State & Workers
     private var dawEndpoints: [StripID: AudioDeviceID] = [:]
@@ -140,6 +142,17 @@ public final class AudiomeeterEngine {
         set { vm_counter_store(disabledInsertMask, newValue.reduce(0) { $0 | Self.maskBit($1) }) }
     }
     private static func maskBit(_ target: InsertTarget) -> UInt64 { 1 << UInt64(SidechainRenderGraph.node(target)) }
+    /// Channels outside the current layout (see ChannelLayout). They render as silence
+    /// without running DSP or plugins, no route, send, internal return or tape playback
+    /// passes through them, and their Solo and latency do not affect visible channels.
+    /// Atomic like the chain mask, so the callback never takes a lock for it.
+    private let hiddenNodeMask = vm_counter_create()!
+    private var cycleHiddenMask: MixerTopology.Mask = 0 // Loaded once per render cycle.
+    var hiddenTargets: Set<InsertTarget> {
+        get { Set(allInsertTargets.filter { vm_counter_load(hiddenNodeMask) & Self.maskBit($0) != 0 }) }
+        set { vm_counter_store(hiddenNodeMask, newValue.reduce(0) { $0 | Self.maskBit($1) }) }
+    }
+    @inline(__always) private func isHidden(_ node: Int) -> Bool { cycleHiddenMask & (1 << node) != 0 }
     /// Chains switched off in soft mode: every insert stays in the path with its own
     /// latency-preserving bypass, so delay compensation does not change.
     var softDisabledInsertTargets: Set<InsertTarget> = [] {
@@ -233,8 +246,8 @@ public final class AudiomeeterEngine {
             // the whole StripSettings (retaining its strings), 8x8 times here and twice
             // more per bus below, every cycle.
             var routes: MixerTopology.Mask = 0
-            if let routing = realtimeStripSettings[strip]?.routing {
-                for bus in allBuses where routing[bus] { routes |= 1 << bus.rawValue }
+            if !isHidden(strip.rawValue), let routing = realtimeStripSettings[strip]?.routing {
+                for bus in allBuses where routing[bus] && !isHidden(MixerTopology.node(bus)) { routes |= 1 << bus.rawValue }
             }
             cycleStripRoutes[strip.rawValue] = routes
             for bus in allBuses where routes & (1 << bus.rawValue) != 0 {
@@ -251,7 +264,7 @@ public final class AudiomeeterEngine {
                 // insert, or it would read the send a block late. Unlike a sidechain
                 // it cannot use the previous block, so an edge that would close a
                 // cycle is refused (that send stays silent); the UI never offers one.
-                for destination in slot.partRoutes where destination >= 0 && partEdgesAllowed[node] & (1 << destination) == 0 {
+                for destination in slot.partRoutes where destination >= 0 && !isHidden(destination) && partEdgesAllowed[node] & (1 << destination) == 0 {
                     guard destination != node, MixerTopology.reachable(from: destination, graphRouting) & (1 << node) == 0 else { continue }
                     graphRouting[node] |= 1 << destination
                     partEdgesAllowed[node] |= 1 << destination
@@ -430,7 +443,7 @@ public final class AudiomeeterEngine {
         for ptr in busTaps.values { ptr.deallocate() }
         for ptr in feedbackBusTaps.values { ptr.deallocate() }
         routeScratch.deallocate()
-        for counter in [heartbeat, disabledInsertMask, optionFlags, packedBusOrder, chainPointer, cycleNanos, cycleMaxNanos, cycleOverruns] { vm_counter_destroy(counter) }
+        for counter in [heartbeat, disabledInsertMask, hiddenNodeMask, optionFlags, packedBusOrder, chainPointer, cycleNanos, cycleMaxNanos, cycleOverruns] { vm_counter_destroy(counter) }
         stateLock.deallocate()
     }
 
@@ -881,7 +894,9 @@ public final class AudiomeeterEngine {
             }
             os_unfair_lock_unlock(stateLock)
         }
-        cycleDisabledMask = vm_counter_load(disabledInsertMask)
+        let hidden = vm_counter_load(hiddenNodeMask)
+        cycleHiddenMask = MixerTopology.Mask(truncatingIfNeeded: hidden)
+        cycleDisabledMask = vm_counter_load(disabledInsertMask) | hidden
         let flags = vm_counter_load(optionFlags)
         let latencyCompensation = flags & Option.latencyCompensation.rawValue != 0
         let outputAlignment = flags & Option.outputBusAlignment.rawValue != 0
@@ -891,7 +906,7 @@ public final class AudiomeeterEngine {
         let localBusSettings = realtimeBusSettings
 
         // Check if any strip is Solo
-        let anySolo = localStripSettings.values.contains { $0.isSolo }
+        let anySolo = localStripSettings.contains { $0.value.isSolo && !isHidden($0.key.rawValue) }
 
         updateRenderGraph(chains)
         // After updateRenderGraph, which decides whether anything is routed this
@@ -906,7 +921,9 @@ public final class AudiomeeterEngine {
         // Snapshot every raw input before processing, so sidechains never depend on strip order.
         for strip in allStrips {
             if let buffer = stripMixBuffers[strip], let tap = stripTaps[strip] {
-                if let bus = internalBus(localStripSettings[strip]?.deviceUID), let busTap = busTaps[bus] {
+                if isHidden(strip.rawValue) {
+                    memset(buffer, 0, clampedFrames * 8)
+                } else if let bus = internalBus(localStripSettings[strip]?.deviceUID), let busTap = busTaps[bus] {
                     buffer.update(from: busTap, count: clampedFrames * 2)
                 } else if directInputs[strip.rawValue] {
                     let setting = localStripSettings[strip]
@@ -927,8 +944,9 @@ public final class AudiomeeterEngine {
                 // A strip with no input, no inserts and no incoming sends can only
                 // produce silence. Skip its PAD/EQ/dynamics on zeros (hidden strips,
                 // unplugged devices); it renders as silence with a silent meter.
-                if !stripSourceAssigned[node] && internalBus(localStripSettings[strip]?.deviceUID) == nil && chains.chains[node].isEmpty && !(cycleHasPartSends && partReceivers & (1 << node) != 0) {
+                if isHidden(node) || !stripSourceAssigned[node] && internalBus(localStripSettings[strip]?.deviceUID) == nil && chains.chains[node].isEmpty && !(cycleHasPartSends && partReceivers & (1 << node) != 0) {
                     stripWasIdle[node] = true
+                    for slot in chains.chains[node] { slot.insert.markIdle() }
                     memset(mixBuf, 0, clampedFrames * 8)
                     stripHistories[strip]?.invalidate()
                     realtimeStripMeters[strip] = MeterLevel()
@@ -974,7 +992,7 @@ public final class AudiomeeterEngine {
                 nodeLatencies[node] = processInserts(chains, target: .strip(strip), position: .post, buffer: mixBuf, upstream: preLatency + (strip.isVirtual ? 0 : InputPadDSP.latencyFrames(mode: setting.padMode ?? .colorPan, smooth: setting.pitchSmooth ?? false, rate: Float(engineSampleRate))), frames: clampedFrames, alignSidechains: sidechainAlignment)
                 if effectivelyMuted { memset(mixBuf, 0, clampedFrames * 8) }
                 // Unrouted (e.g. hidden) strips skip the history so its memory is never committed.
-                let routed = allBuses.contains { setting.routing[$0] }
+                let routed = cycleStripRoutes[node] != 0
                 if stripNeedsHistory[node] || (routed && (latencyCompensation || sidechainAlignment)) { stripHistories[strip]?.write(mixBuf, frames: clampedFrames) }
                 else { stripHistories[strip]?.invalidate() }
                 // Compute Strip Meter
@@ -990,6 +1008,16 @@ public final class AudiomeeterEngine {
             } else {
                 let bus = BusID(rawValue: node - MixerTopology.strips)!
                 guard let bBuf = busMixBuffers[bus], let dsp = busDSPs[bus] else { continue }
+                if isHidden(node) {
+                    busWasHidden[bus.rawValue] = true
+                    for slot in chains.chains[node] { slot.insert.markIdle() }
+                    memset(bBuf, 0, clampedFrames * 8)
+                    busManualLatencies[bus.rawValue] = 0
+                    busDelays[bus]?.reset(); busOutputDelays[bus]?.reset(); playbackDelays[bus]?.reset()
+                    realtimeBusMeters[bus] = MeterLevel()
+                    continue
+                }
+                if busWasHidden[bus.rawValue] { busWasHidden[bus.rawValue] = false; dsp.reset() }
                 let setting = localBusSettings[bus] ?? BusSettings()
                 let alignRoutes = latencyCompensation || sidechainAlignment
                 var incomingLatency = 0
@@ -1044,7 +1072,7 @@ public final class AudiomeeterEngine {
         }
         var maximumOutputLatency = 0
         for bus in allBuses { maximumOutputLatency = max(maximumOutputLatency, nodeLatencies[MixerTopology.node(bus)] - busManualLatencies[bus.rawValue]) }
-        for bus in allBuses {
+        for bus in allBuses where !isHidden(MixerTopology.node(bus)) {
             guard let bBuf = busMixBuffers[bus] else { continue }
             let setting = localBusSettings[bus] ?? BusSettings()
             let delay = outputAlignment ? maximumOutputLatency - (nodeLatencies[MixerTopology.node(bus)] - busManualLatencies[bus.rawValue]) : 0
