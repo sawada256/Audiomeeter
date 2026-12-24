@@ -19,6 +19,9 @@ swiftc -O "${SWIFT_FLAGS[@]}" Sources/Localization/*.swift Sources/AudioEngine/A
 .build/audio-tests/pad-spectrum
 swiftc -O "${SWIFT_FLAGS[@]}" Sources/Localization/*.swift Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/RingBuffer.swift Sources/AudioEngine/DSPProcessor.swift Sources/AudioEngine/ParametricEQ.swift Sources/AudioEngine/InputPadDSP.swift Tests/ParametricEQTests.swift -o .build/audio-tests/parametric-eq
 .build/audio-tests/parametric-eq
+# Add --benchmark to the second line for the CPU cost per bus.
+swiftc -O "${SWIFT_FLAGS[@]}" Sources/Localization/*.swift Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/RingBuffer.swift Sources/AudioEngine/SpectrumAnalysis.swift Sources/AudioEngine/BusAnalysisTap.swift Sources/AudioEngine/VUBallistics.swift Sources/AudioEngine/ScaledMeter.swift Sources/AudioEngine/LoudnessMeter.swift Sources/AudioEngine/StereoImageAnalyzer.swift Sources/AudioEngine/BusAnalyzer.swift Tests/BusAnalysisTests.swift -o .build/audio-tests/bus-analysis
+.build/audio-tests/bus-analysis
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/RingBuffer.swift Tests/PlaybackBufferTests.swift -o .build/audio-tests/playback
 .build/audio-tests/playback
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift -O "${SWIFT_FLAGS[@]}" Sources/AudioEngine/RingBuffer.swift Sources/AudioEngine/Resampler.swift Tests/LongRunClockDriftTests.swift -o .build/audio-tests/drift
