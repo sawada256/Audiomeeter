@@ -25,7 +25,7 @@ extension AppState {
             do { try VirtualDevicePublisher.setPublished(device, wanted); requested = requested || wanted }
             catch { audioError = error.localizedDescription }
         }
-        if requested { expansionDevicesPending = true }
+        if requested { expansionDevicesPending = true } else if !wanted { expansionDevicesPending = false }
         refreshExpansionState()
         return requested
     }

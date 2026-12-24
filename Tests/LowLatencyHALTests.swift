@@ -90,6 +90,17 @@ final class Probe {
             precondition(abs(median - estimate) < 0.5, "the estimate must match what is measured")
             engine.stop()
         }
-        print("Low-latency HAL test passed")
+        // A1 not connected while the buffer is chosen, then plugged in.
+        for low in [nil, 64] as [UInt32?] {
+            let late = AudiomeeterEngine()
+            late.setLowLatency(frames: low)
+            try! late.configureClock(rate: nil, frames: 128)
+            late.assignOutputDevice(bus: .A1, device: sixteen)
+            precondition(late.bufferSize == low ?? 128, "late A1 got \(late.bufferSize) frames")
+            late.setLowLatency(frames: nil)
+            late.rebuildAndStart(devices: manager.devices, preferredRate: nil, preferredFrames: normal, resetPlugins: false); late.stop()
+            precondition(late.bufferSize == normal)
+        }
+        print("Low-latency HAL test passed, also with an A1 that was connected later")
     }
 }

@@ -411,8 +411,8 @@ public final class AppState: ObservableObject {
         // Automatically assign virtual devices (BlackHole / Audiomeeter) if still unassigned
         if !isUIPreview { autoAssignVirtualDevices() }
 
-        if !isUIPreview, let frames = preferredBuffer {
-            do { try engine.configureClock(rate: preferredRate, frames: frames) }
+        if !isUIPreview, preferredBuffer != nil || preferredRate != nil {
+            do { try engine.configureClock(rate: preferredRate, frames: preferredBuffer) }
             catch { audioError = error.localizedDescription }
         }
         if !isUIPreview { restoreInserts() }
@@ -1059,7 +1059,7 @@ extension AppState {
         guard !isStartingAudio else { return }
         guard !recorderPlayer.isRecording else { audioError = L10n.text("録音中はオーディオ設定を変更できません。"); return }
         do {
-            try engine.configureClock(rate: rate, frames: frames ?? engine.bufferSize)
+            try engine.configureClock(rate: rate, frames: frames)
             preferredRate = rate
             if let frames { preferredBuffer = frames }
             engineSampleRate = engine.engineSampleRate

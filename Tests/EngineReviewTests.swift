@@ -140,12 +140,41 @@ import Foundation
         precondition(back == normal, "switching back restores the settings: \(back)")
     }
 
+    /// Switching a route off fades what the bus heard, even if a sidechain turns the order round.
+    static func routeFadeNeverPassesRawInput() throws {
+        for muted in [false, true] {
+            let engine = try engine(), strip = StripID.virtualVAIO
+            engine.updateStripSettings(strip: strip) { $0.routing = RoutingMatrix(b1: true); $0.gainDB = muted ? 0 : -60; $0.isMuted = muted }
+            // Ducking: the strip's insert listens to the bus. No plugin needed for the edge.
+            var duck = InsertConfig(path: "/nonexistent.vst3", name: "duck", position: .post); duck.sidechainBus = .B1
+            engine.inserts[.strip(strip)] = [try HostedInsert(config: duck, rate: 48000, block: 256)]
+            var peak: Float = 0
+            for block in 0..<12 {
+                if block == 8 { engine.updateStripSettings(strip: strip) { $0.routing = RoutingMatrix() } }
+                engine.feedOffline(strip, constant(0.5))
+                let output = engine.renderOffline()[.B1]!.map(abs).max()!
+                if block >= 7 { peak = max(peak, output) }
+            }
+            precondition(peak < 0.01, "raw input at \(peak) on the bus while its route was switched off (muted: \(muted))")
+        }
+    }
+    /// Without A1 the fallback clock and the reserves follow the mode and the chosen buffer.
+    static func bufferFollowsTheModeWithoutMaster() throws {
+        let engine = AudiomeeterEngine()
+        func rebuild(_ low: UInt32?, _ preferred: UInt32?) -> UInt32 { engine.setLowLatency(frames: low); engine.rebuildAndStart(devices: [], preferredRate: nil, preferredFrames: preferred, resetPlugins: false); engine.stop(); return engine.bufferSize }
+        precondition(rebuild(64, 512) == 64 && rebuild(nil, 512) == 512 && rebuild(32, nil) == 32 && rebuild(nil, nil) >= 256)
+        try engine.configureClock(rate: 96000, frames: nil)
+        precondition(engine.engineSampleRate == 96000 && engine.bufferSize >= 256, "the rate alone can be set")
+    }
+
     static func main() throws {
+        try routeFadeNeverPassesRawInput()
+        try bufferFollowsTheModeWithoutMaster()
         try lowLatencyLeavesOutOptionalDelay()
         try mutedFromTheStartIsSilent()
         try nonFiniteInputDoesNotStick()
         try muteDoesNotClick()
         try partSendsAreDelayCompensated()
-        print("Engine review tests passed: non-finite input recovery, click-free mute and routing, para-out delay compensation, low-latency mode")
+        print("Engine review tests passed: non-finite input recovery, click-free mute and routing, para-out delay compensation, low-latency mode, route fade under a sidechain, buffer without A1")
     }
 }

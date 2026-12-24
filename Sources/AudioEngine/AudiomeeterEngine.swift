@@ -129,10 +129,17 @@ public final class AudiomeeterEngine {
             normalBuffers[id] = nil
             wanted = size
         }
-        // A device that refuses keeps its size; the converters read the actual one.
-        if current != wanted { try? manager.setDeviceBufferSize(id: id, frames: wanted) }
+        // A device that refuses keeps its size; the converters read the actual one. One that
+        // accepts and then goes back reports a change each time, which would lead here for ever.
+        guard current != wanted else { return }
+        let tries = bufferAttempts[id].map { $0.frames == wanted ? $0.count : 0 } ?? 0
+        guard tries < 3 else { return }
+        bufferAttempts[id] = (wanted, tries + 1)
+        try? manager.setDeviceBufferSize(id: id, frames: wanted)
     }
-    /// The buffer asked for A1 in the normal mode; also applied to a newly chosen A1.
+    private var bufferAttempts: [AudioObjectID: (frames: UInt32, count: Int)] = [:]
+    /// The buffer asked for A1 in the normal mode; also applied to a newly chosen A1, or to
+    /// one that was not connected when the size was set.
     private var requestedFrames: UInt32?
 
     private let packedBusOrder = vm_counter_create()!
@@ -299,7 +306,12 @@ public final class AudiomeeterEngine {
                 for bus in allBuses where routing[bus] && !isHidden(MixerTopology.node(bus)) { routes |= 1 << bus.rawValue }
             }
             cycleStripRoutes[strip.rawValue] = routes
-            for bus in allBuses where routes & (1 << bus.rawValue) != 0 {
+            // A route being switched off still feeds its bus in this cycle, faded. Without its
+            // edge a sidechain could put the bus first, which would then fade out the
+            // strip's raw input: no fader, no mute, no inserts.
+            if isHidden(strip.rawValue) { mixedStripRoutes[strip.rawValue] = 0 }
+            let mixed = routes | (mixedStripRoutes[strip.rawValue] ?? 0)
+            for bus in allBuses where mixed & (1 << bus.rawValue) != 0 {
                 graphRouting[MixerTopology.node(strip)] |= 1 << MixerTopology.node(bus)
             }
         }
@@ -344,9 +356,12 @@ public final class AudiomeeterEngine {
         if resume { start() }
     }
 
-    public func configureClock(rate: Double?, frames: UInt32) throws {
-        guard (16...4096).contains(frames), rate == nil || (rate!.isFinite && (8000...384000).contains(rate!)) else { throw AudioConfigurationError.message(L10n.text("バッファサイズは16〜4096サンプルで指定してください。")) }
-        let frames = lowLatencyFrames ?? frames
+    /// `frames`: buffer of the normal mode; nil keeps it as it is.
+    public func configureClock(rate: Double?, frames: UInt32?) throws {
+        guard (16...4096).contains(frames ?? 256), rate == nil || (rate!.isFinite && (8000...384000).contains(rate!)) else { throw AudioConfigurationError.message(L10n.text("バッファサイズは16〜4096サンプルで指定してください。")) }
+        let oldRequest = requestedFrames
+        if let frames { requestedFrames = frames }
+        bufferAttempts.removeAll()
         let resume = isRunning
         stop()
         defer { if resume { start() } }
@@ -361,15 +376,16 @@ public final class AudiomeeterEngine {
             }
             do {
                 if let rate { try AudioDeviceManager.shared.setDeviceSampleRate(id: id, rate: rate) }
-                if isLowLatency { applyBuffer(id) } else { try AudioDeviceManager.shared.setDeviceBufferSize(id: id, frames: frames); requestedFrames = frames }
+                if isLowLatency { applyBuffer(id) } else if let frames { try AudioDeviceManager.shared.setDeviceBufferSize(id: id, frames: frames) }
             } catch {
+                requestedFrames = oldRequest
                 try? AudioDeviceManager.shared.setDeviceSampleRate(id: id, rate: oldRate)
                 try? AudioDeviceManager.shared.setDeviceBufferSize(id: id, frames: oldFrames)
                 throw error
             }
         } else {
             engineSampleRate = rate ?? engineSampleRate
-            bufferSize = frames
+            bufferSize = lowLatencyFrames ?? frames ?? bufferSize
             rebuildClockDependentIO()
             resetClockProcessing()
         }
@@ -616,14 +632,18 @@ public final class AudiomeeterEngine {
 
         let oldRate = engineSampleRate, oldFrames = bufferSize
         masterDeviceID = busDevices[.A1]?.id
+        requestedFrames = preferredFrames
+        bufferAttempts.removeAll()
         if let id = masterDeviceID {
             let manager = AudioDeviceManager.shared
             if let preferredRate, abs(manager.getDeviceSampleRate(id: id) - preferredRate) >= 1 { try? manager.setDeviceSampleRate(id: id, rate: preferredRate) }
-            requestedFrames = preferredFrames
             applyBuffer(id, normal: preferredFrames)
             let rate = manager.getDeviceSampleRate(id: id)
             engineSampleRate = rate > 0 ? rate : 48000
             bufferSize = manager.getDeviceBufferSize(id: id)
+        } else {
+            // The fallback clock, and the reserves of the other devices, follow the mode too.
+            bufferSize = lowLatencyFrames ?? preferredFrames ?? max(bufferSize, 256)
         }
         // New converter objects: fresh resampler state, current device rate and buffer.
         for strip in allStrips { configureInputIO(strip) }
@@ -814,6 +834,8 @@ public final class AudiomeeterEngine {
             if changedFrames || currentID != device?.id || changedRate || changedDirect {
                 beginChange()
                 let saved = busSettings[bus]?.deviceUID
+                // Set in the interface's own control panel: follow it instead of undoing it.
+                if bus == .A1, !isLowLatency, changedFrames, currentID == device?.id, let device { requestedFrames = AudioDeviceManager.shared.getDeviceBufferSize(id: device.id) }
                 assignOutputDevice(bus: bus, device: device)
                 updateBusSettings(bus: bus) { $0.deviceUID = saved }
             }
