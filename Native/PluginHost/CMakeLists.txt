@@ -23,7 +23,9 @@ if(VM_BUILD_TEST_PLUGIN)
     target_link_libraries(VMTestStem PRIVATE juce::juce_audio_utils)
 endif()
 set_target_properties(VMPluginHost PROPERTIES INSTALL_NAME_DIR "@rpath")
-add_executable(VMPluginWorker PluginWorker.cpp PluginHost.cpp MacEditorSupport.mm)
-target_compile_definitions(VMPluginWorker PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=0)
-target_link_libraries(VMPluginWorker PRIVATE juce::juce_audio_utils)
-set_target_properties(VMPluginWorker PROPERTIES BUILD_RPATH "@loader_path/../Frameworks;@loader_path/../../../../Frameworks;@loader_path")
+# A real bundle in the build tree too, so development and test runs have the same
+# LSUIElement / display name as the packaged helper.
+add_executable(AMPluginWorker MACOSX_BUNDLE PluginWorker.cpp PluginHost.cpp MacEditorSupport.mm)
+target_compile_definitions(AMPluginWorker PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=0)
+target_link_libraries(AMPluginWorker PRIVATE juce::juce_audio_utils)
+set_target_properties(AMPluginWorker PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/../../Packaging/PluginWorker-Info.plist" BUILD_RPATH "@loader_path/../Frameworks;@loader_path/../../../../Frameworks;@loader_path")

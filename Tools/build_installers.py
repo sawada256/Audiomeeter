@@ -46,7 +46,7 @@ def build(skip_build=False, signed=False):
                 raise SystemExit(f'Refusing non-distribution-signed code: {path}')
         elif 'Signature=adhoc' not in details or 'Authority=' in details:
             raise SystemExit(f'Unsigned packages must be ad-hoc signed (no personal certificate): {path}')
-    for path in [app, app/'Contents/Helpers/VMPluginWorker.app',app/'Contents/Frameworks/libVMPluginHost.dylib']:
+    for path in [app, app/'Contents/Helpers/AMPluginWorker.app',app/'Contents/Frameworks/libVMPluginHost.dylib']:
         verify_code(path)
     results = []
     with tempfile.TemporaryDirectory(prefix='Audiomeeter-packages-',dir=ROOT/'.build') as temporary:

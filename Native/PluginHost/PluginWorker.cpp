@@ -67,7 +67,7 @@ class PluginWorker final : public JUCEApplication, private Timer {
         thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,(thread_policy_t)&policy,THREAD_TIME_CONSTRAINT_POLICY_COUNT);
     }
 public:
-    const String getApplicationName() override { return "Audiomeeter Plugin"; }
+    const String getApplicationName() override { return "AM Plugin Worker"; }
     const String getApplicationVersion() override { return "1.1.0"; }
     bool moreThanOneInstanceAllowed() override { return true; }
     void initialise(const String& arguments) override {

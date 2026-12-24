@@ -1,4 +1,4 @@
-// Worker process lifecycle against the real VMPluginWorker binary:
+// Worker process lifecycle against the real AMPluginWorker binary:
 // - a worker whose parent is already gone exits instead of lingering as an orphan;
 // - a worker whose parent dies later exits with it;
 // - a worker with a live parent loads, renders and keeps running.
@@ -58,7 +58,7 @@ static int exited_within(pid_t pid, double seconds, int child) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     snprintf(root, sizeof root, "%s", argv[1]);
-    snprintf(worker, sizeof worker, "%s/VMPluginWorker", root);
+    snprintf(worker, sizeof worker, "%s/AMPluginWorker.app/Contents/MacOS/AMPluginWorker", root);
     snprintf(plugin, sizeof plugin, "%s/VMTestGain_artefacts/Release/VST3/Audiomeeter Test Gain.vst3", root);
 
     // 1. Parent already gone: a reaped child's pid is guaranteed dead.

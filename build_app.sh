@@ -24,24 +24,9 @@ cp "$DIR/.build/plugin-host/libVMPluginHost.dylib" "$CONTENTS_DIR/Frameworks/"
 cp -R "$DIR/LICENSES" "$RESOURCES_DIR/LICENSES"
 cp "$DIR/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md"
 python3 "$DIR/Tools/collect_dependency_notices.py" "$DIR/.build/dependencies/JUCE" "$RESOURCES_DIR/LICENSES/JUCE-dependencies"
-WORKER_CONTENTS="$CONTENTS_DIR/Helpers/VMPluginWorker.app/Contents"
-mkdir -p "$WORKER_CONTENTS/MacOS"
-cp "$DIR/.build/plugin-host/VMPluginWorker" "$WORKER_CONTENTS/MacOS/VMPluginWorker"
-cat << 'WORKER_EOF' > "$WORKER_CONTENTS/Info.plist"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>VMPluginWorker</string>
-<key>CFBundleIdentifier</key><string>local.audiomeeter.pluginworker</string>
-<key>CFBundleName</key><string>Audiomeeter Plugin</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.1.0</string>
-<key>CFBundleVersion</key><string>13</string>
-<key>LSUIElement</key><true/>
-<key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSHighResolutionCapable</key><true/>
-</dict></plist>
-WORKER_EOF
+WORKER_APP="$CONTENTS_DIR/Helpers/AMPluginWorker.app"
+mkdir -p "$CONTENTS_DIR/Helpers"
+cp -R "$DIR/.build/plugin-host/AMPluginWorker.app" "$WORKER_APP"
 cp "$DIR/.build/release/Audiomeeter" "$MACOS_DIR/Audiomeeter"
 
 cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
@@ -83,6 +68,11 @@ cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
 </plist>
 EOF
 
+# The helper always carries the app's version.
+for key in CFBundleShortVersionString CFBundleVersion; do
+    plutil -replace "$key" -string "$(plutil -extract "$key" raw "$CONTENTS_DIR/Info.plist")" "$WORKER_APP/Contents/Info.plist"
+done
+
 if [ "${VM_RELEASE_BUILD:-0}" = 1 ]; then
     plutil -insert AudiomeeterReleaseBuild -bool true "$CONTENTS_DIR/Info.plist"
 fi
@@ -99,7 +89,7 @@ if [ "${VM_DISTRIBUTION_SIGN:-0}" = 1 ]; then
         *) echo "Distribution requires an explicit Developer ID Application identity." >&2; exit 1 ;;
     esac
     codesign --force --options runtime --timestamp --sign "$VM_SIGNING_IDENTITY" "$CONTENTS_DIR/Frameworks/libVMPluginHost.dylib"
-    codesign --force --options runtime --timestamp --entitlements "$DIR/Packaging/PluginWorker.entitlements" --sign "$VM_SIGNING_IDENTITY" "$CONTENTS_DIR/Helpers/VMPluginWorker.app"
+    codesign --force --options runtime --timestamp --entitlements "$DIR/Packaging/PluginWorker.entitlements" --sign "$VM_SIGNING_IDENTITY" "$WORKER_APP"
     codesign --force --options runtime --timestamp --sign "$VM_SIGNING_IDENTITY" "$APP_DIR"
 elif [ -n "$VM_SIGNING_IDENTITY" ]; then
     codesign --force --deep --sign "$VM_SIGNING_IDENTITY" "$APP_DIR"

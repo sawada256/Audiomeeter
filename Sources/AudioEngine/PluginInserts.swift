@@ -340,12 +340,11 @@ final class HostedInsert {
 final class PluginRuntime {
     static let shared = PluginRuntime()
     let available: Bool
+    nonisolated private static let workerPath = "AMPluginWorker.app/Contents/MacOS/AMPluginWorker"
     nonisolated static var workerURL: URL {
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/VMPluginWorker.app/Contents/MacOS/VMPluginWorker")
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(workerPath)")
         if FileManager.default.isExecutableFile(atPath: helper.path) { return helper }
-        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/VMPluginWorker")
-        if FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/plugin-host/VMPluginWorker")
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/plugin-host/\(workerPath)")
     }
     private init() {
         let candidates = [Bundle.main.bundleURL.appendingPathComponent("Contents/Frameworks/libVMPluginHost.dylib").path,
