@@ -110,6 +110,24 @@ import Foundation
         assertImpulses(result[.B1]!, [(Int(frames), 0.1)], message: "part 1 reaches B1 through the AUX strip in the same block")
     }
 
+    /// The third virtual pair without any device of its own: a part reaches B3 through
+    /// AUX2, and a hidden AUX2/B3 drops the sends without touching the main output.
+    static func partsThroughAUX2AndB3(frames: UInt32) throws {
+        let engine = try engine(frames: frames)
+        engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
+        engine.updateStripSettings(strip: .virtualAUX2) { $0.routing = RoutingMatrix(b1: true, b3: true) }
+        engine.inserts[.strip(.virtualVAIO)] = [try stemInsert(routes: [.strip(.virtualAUX2), .bus(.B3)], frames: frames)]
+        var result = impulses(engine)
+        assertImpulses(result[.A1]!, [(Int(frames), 0.4)], message: "main output is unchanged by sends to AUX2/B3")
+        assertImpulses(result[.B1]!, [(Int(frames), 0.1)], message: "part 1 passes AUX2")
+        assertImpulses(result[.B3]!, [(Int(frames), 0.3)], message: "part 1 through AUX2 plus part 2 direct")
+        engine.hiddenTargets = [.strip(.virtualAUX2), .bus(.B3)]
+        result = impulses(engine)
+        assertImpulses(result[.A1]!, [(Int(frames), 0.4)], message: "main output while AUX2/B3 are hidden")
+        assertImpulses(result[.B1]!, [], message: "a hidden strip passes no send on")
+        assertImpulses(result[.B3]!, [], message: "a hidden bus stays silent")
+    }
+
     /// Two inserts sending to each other's strips would be a loop the render
     /// order cannot cut. One edge is refused; nothing crashes and the main paths
     /// keep working.
@@ -137,6 +155,7 @@ import Foundation
             try partsSumOnOneBus(frames: frames)
             try routeCanBeTurnedOff(frames: frames)
             try partReachesAStrip(frames: frames)
+            try partsThroughAUX2AndB3(frames: frames)
             try loopingSendsAreRefused(frames: frames)
             print("PartRoutingTests: \(frames) frames OK")
         }
