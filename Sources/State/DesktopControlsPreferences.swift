@@ -43,6 +43,8 @@ enum MiniMixerCorner: String, Codable, CaseIterable {
 enum MiniMixerAppSource: String, Codable, CaseIterable {
     case automatic, vaio, aux, aux2, both
     var name: String { switch self { case .automatic: return L10n.text("OSの出力先に追従"); case .vaio: return "VAIO"; case .aux: return "AUX"; case .aux2: return "AUX2"; case .both: return L10n.text("VAIO と AUX") } }
+    /// AUX2 is offered only while the layout shows it.
+    static func choices(virtualChannels: Int) -> [Self] { allCases.filter { $0 != .aux2 || virtualChannels >= 3 } }
 }
 struct MiniMixerChannel: Codable, Equatable {
     var fader = false

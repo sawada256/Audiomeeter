@@ -23,6 +23,7 @@ import Foundation
         prefs.hotkeys += [7, 107, 8, 108].map { MixerHotkeyBinding(target: $0) }
         prefs.normalize()
         precondition(prefs.mediaTarget == 107 && prefs.hotkeys.map(\.target) == [104, 7, 107], "B3 and AUX2 are valid targets; unknown ids are not")
+        precondition(!MiniMixerAppSource.choices(virtualChannels: 2).contains(.aux2) && MiniMixerAppSource.choices(virtualChannels: 3) == MiniMixerAppSource.allCases)
         prefs.gainStep = 0.5; prefs.overlayMode = .held; prefs.overlayCorner = .bottomLeft
         prefs.showAppTrims = true; prefs.appTrimSource = .aux2
         prefs.overlayChannels[104] = MiniMixerChannel(fader: true, meter: false)

@@ -150,7 +150,7 @@ enum EnglishCatalog {
     "内部バスへ戻す経路が循環するため、このルーティングは有効にできません。": "This route would create an internal bus feedback cycle and cannot be enabled.",
     "録音中はオーディオ設定を変更できません。": "Audio settings cannot be changed while recording.",
     "VST3ホストが見つかりません。build_app.shでアプリをビルドしてください。": "VST3 host not found. Build the app using build_app.sh.",
-    "VAIO／AUXにAudiomeeter専用デバイスを割り当ててください。": "Assign the dedicated Audiomeeter devices to VAIO/AUX.",
+    "{0}にAudiomeeter専用デバイスを割り当ててください。": "Assign the dedicated Audiomeeter device to {0}.",
     "アプリのトリム変更に失敗しました (OSStatus {0})。": "Could not change application trim (OSStatus {0}).",
     "重複キー: {0}": "Duplicate shortcut: {0}",
     "登録できません: {0}（他の機能と競合）": "Could not register {0} (conflicts with another shortcut)",

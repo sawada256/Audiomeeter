@@ -225,7 +225,7 @@ private final class MiniMixerHostingView: NSHostingView<MiniMixerView> {
             DispatchQueue.main.async { self?.configure() }
         }.store(in: &subscriptions)
         state.$outputDevices.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.updateVolumeGuard() } }.store(in: &subscriptions)
-        Publishers.Merge3(state.$vaioAppVolumes.map { _ in () }, state.$auxAppVolumes.map { _ in () }, state.$systemOutputStrip.map { _ in () })
+        Publishers.Merge(state.$appVolumes.map { _ in () }, state.$systemOutputStrip.map { _ in () })
             .debounce(for: .milliseconds(50), scheduler: RunLoop.main).sink { [weak self] _ in self?.updatePanel() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in self?.updatePanel() }.store(in: &subscriptions)
         configure()

@@ -47,9 +47,10 @@ public final class AppState: ObservableObject {
 
     public let recorderPlayer = AudioRecorderPlayer()
 
-    // Per-application volume lists (dedicated VAIO/AUX drivers)
-    @Published public var vaioAppVolumes: [AppVolumeItem] = []
-    @Published public var auxAppVolumes: [AppVolumeItem] = []
+    // Per-application volume lists (dedicated VAIO/AUX/AUX2 drivers), one per virtual strip
+    @Published public var appVolumes: [StripID: [AppVolumeItem]] = [:]
+    public var vaioAppVolumes: [AppVolumeItem] { appVolumes[.virtualVAIO] ?? [] }
+    public var auxAppVolumes: [AppVolumeItem] { appVolumes[.virtualAUX] ?? [] }
 
     @Published public var audioError: String?
     @Published public var insertConfigs: [InsertTarget: [InsertConfig]] = [:]
@@ -152,10 +153,12 @@ public final class AppState: ObservableObject {
     func setDefaultBypassMode(_ mode: InsertBypassMode) { defaultBypassMode = mode; saveSettings() }
     func setAutomaticPluginRestart(_ enabled: Bool) { automaticPluginRestart = enabled; saveSettings() }
 
-    // Configurable layout: 3 to 5 physical input strips and A buses.
+    // Configurable layout: 3 to 5 physical input strips and A buses, 2 or 3 virtual pairs
+    // (VAIO/B1, AUX/B2 and optionally AUX2/B3).
     @Published var hardwareInputCount = 3
     @Published var physicalBusCount = 3
-    var layout: ChannelLayout { ChannelLayout(hardwareInputs: hardwareInputCount, physicalBuses: physicalBusCount) }
+    @Published var virtualChannelCount = 2
+    var layout: ChannelLayout { ChannelLayout(hardwareInputs: hardwareInputCount, physicalBuses: physicalBusCount, virtualChannels: virtualChannelCount) }
     var visibleStrips: [StripID] { layout.strips }
     var visibleBuses: [BusID] { layout.buses }
     func isVisible(_ target: InsertTarget) -> Bool { layout.contains(target) }
@@ -164,21 +167,38 @@ public final class AppState: ObservableObject {
         return order.compactMap { target in RecordingSource.allCases.first { $0.target == target } }
     }
     /// Hidden strips/buses release their devices but keep the saved assignment.
-    func setLayout(hardwareInputs: Int, physicalBuses: Int) {
+    /// `virtualChannels` is 2 or 3; nil keeps the current count.
+    func setLayout(hardwareInputs: Int, physicalBuses: Int, virtualChannels: Int? = nil) {
         guard !isStartingAudio else { return }
-        hardwareInputCount = min(5, max(3, hardwareInputs)); physicalBusCount = min(5, max(3, physicalBuses))
-        if !isUIPreview { applyLayoutDevices() }
+        let previous = layout
+        let next = ChannelLayout(hardwareInputs: hardwareInputs, physicalBuses: physicalBuses, virtualChannels: virtualChannels ?? virtualChannelCount)
+        guard next != previous else { return }
+        hardwareInputCount = next.hardwareInputs; physicalBusCount = next.physicalBuses; virtualChannelCount = next.virtualChannels
+        // A hidden source would record silence without the picker showing why.
+        if !recorderPlayer.isRecording, !isVisible(recorderPlayer.recordingSource.target) { recorderPlayer.recordingSource = .busB1 }
+        if !isUIPreview { applyLayoutDevices(previous: previous) }
         saveSettings()
     }
-    private func applyLayoutDevices() {
-        for strip in StripID.allCases where strip.isHardware {
-            let device = visibleStrips.contains(strip) ? inputDevices.first { $0.uid == strips[strip]?.deviceUID } : nil
-            engine.assignInputDevice(strip: strip, device: device)
+    /// Opens or releases the devices of the channels whose visibility changed, with a
+    /// single engine stop and start for all of them.
+    private func applyLayoutDevices(previous: ChannelLayout) {
+        let layout = self.layout
+        engine.withStoppedAudio {
+            engine.hiddenTargets = layout.hiddenTargets
+            for strip in StripID.allCases where layout.contains(strip) != previous.contains(strip) {
+                let uid = layout.contains(strip) ? strips[strip]?.deviceUID : nil
+                engine.assignInputDevice(strip: strip, device: uid.flatMap { uid in inputDevices.first { $0.uid == uid } })
+                // Keep the assignment of a device that is unplugged now, so it reconnects later.
+                engine.updateStripSettings(strip: strip) { $0.deviceUID = uid }
+            }
+            for bus in BusID.allCases where layout.contains(bus) != previous.contains(bus) {
+                let uid = layout.contains(bus) ? buses[bus]?.deviceUID : nil
+                engine.assignOutputDevice(bus: bus, device: uid.flatMap { uid in outputDevices.first { $0.uid == uid } })
+                engine.updateBusSettings(bus: bus) { $0.deviceUID = uid }
+            }
+            if !previous.contains(.virtualAUX2) { autoAssignExpansionDevices() }
         }
-        for bus in BusID.allCases where bus.physicalIndex.map({ $0 >= 3 }) == true {
-            let device = visibleBuses.contains(bus) ? outputDevices.first { $0.uid == buses[bus]?.deviceUID } : nil
-            engine.assignOutputDevice(bus: bus, device: device)
-        }
+        isEngineRunning = engine.isRunning
         reportDeviceErrors()
     }
     public func sidechainUsesPreviousBlock(target: InsertTarget, bus: BusID) -> Bool {
@@ -360,6 +380,7 @@ public final class AppState: ObservableObject {
 
         // Load saved settings if any
         loadSettings()
+        engine.hiddenTargets = layout.hiddenTargets
 
         // Setup device manager callback
         deviceManager.onDevicesChanged = { [weak self] _ in
@@ -477,6 +498,9 @@ public final class AppState: ObservableObject {
         }
 
 
+        // The third pair (AUX2 / B3) exists only in the expanded layout.
+        autoAssignExpansionDevices()
+
         // 5. Default Output for A1 (Master Clock)
         if buses[.A1]?.deviceUID == nil {
             if let defOut = outputDevices.first(where: { $0.isDefaultOutput && !$0.name.contains("BlackHole") && !$0.name.contains("Audiomeeter") }) {
@@ -491,6 +515,18 @@ public final class AppState: ObservableObject {
             if let defIn = inputDevices.first(where: { $0.isDefaultInput && !$0.name.contains("BlackHole") && !$0.name.contains("Audiomeeter") }) {
                 setStripDevice(strip: .hardware1, device: defIn)
             }
+        }
+    }
+
+    /// AUX2 and B3 use their dedicated devices when those are installed and nothing else
+    /// was chosen. Does nothing while the channels are hidden: they must not open a device.
+    private func autoAssignExpansionDevices() {
+        if layout.contains(.virtualAUX2), strips[.virtualAUX2]?.deviceUID == nil,
+           let aux2 = inputDevices.first(where: { DedicatedDevice.aux2.contains($0.uid) || DedicatedDevice.aux2Names.contains($0.name) }) {
+            setStripDevice(strip: .virtualAUX2, device: aux2)
+        }
+        if layout.contains(.B3), buses[.B3]?.deviceUID == nil, let b3 = outputDevices.first(where: { DedicatedDevice.b3.contains($0.uid) }) {
+            setBusDevice(bus: .B3, device: b3)
         }
     }
 
@@ -895,6 +931,7 @@ public final class AppState: ObservableObject {
         var automaticPluginRestart: Bool?
         var hardwareInputCount: Int?
         var physicalBusCount: Int?
+        var virtualChannelCount: Int?
         var previousSystemOutputUID: String?
         var macroButtons: [MacroButton]?
         var scenes: [MixerScene]?
@@ -931,6 +968,7 @@ public final class AppState: ObservableObject {
         savedConfig.midiMappings = midiMappings; savedConfig.midiEnabled = midiEnabled
         savedConfig.defaultBypassMode = defaultBypassMode; savedConfig.chainBypassMode = chainBypassMode; savedConfig.automaticPluginRestart = automaticPluginRestart
         savedConfig.hardwareInputCount = hardwareInputCount; savedConfig.physicalBusCount = physicalBusCount
+        savedConfig.virtualChannelCount = virtualChannelCount
         savedConfig.macroButtons = macroButtons; savedConfig.scenes = scenes
         savedConfig.previousSystemOutputUID = previousSystemOutputUID
         if let data = try? JSONEncoder().encode(savedConfig) {
@@ -952,8 +990,8 @@ public final class AppState: ObservableObject {
         defaultBypassMode = config.defaultBypassMode ?? .latency
         chainBypassMode = config.chainBypassMode ?? .full
         automaticPluginRestart = config.automaticPluginRestart ?? true
-        hardwareInputCount = min(5, max(3, config.hardwareInputCount ?? 3))
-        physicalBusCount = min(5, max(3, config.physicalBusCount ?? 3))
+        let savedLayout = ChannelLayout(hardwareInputs: config.hardwareInputCount, physicalBuses: config.physicalBusCount, virtualChannels: config.virtualChannelCount)
+        hardwareInputCount = savedLayout.hardwareInputs; physicalBusCount = savedLayout.physicalBuses; virtualChannelCount = savedLayout.virtualChannels
         macroButtons = Array((config.macroButtons ?? []).prefix(64))
         previousSystemOutputUID = config.previousSystemOutputUID
         scenes = Array((config.scenes ?? []).prefix(128))
@@ -977,14 +1015,14 @@ public final class AppState: ObservableObject {
             if let strip = StripID(rawValue: k) {
                 strips[strip] = v
                 // Hidden strips keep their saved device in the UI state only.
-                let hidden = strip.hardwareIndex.map { $0 >= hardwareInputCount } ?? false
+                let hidden = !savedLayout.contains(strip)
                 engine.updateStripSettings(strip: strip) { $0 = v; if hidden { $0.deviceUID = nil } }
             }
         }
         for (k, v) in config.buses {
             if let bus = BusID(rawValue: k) {
                 buses[bus] = v
-                let hidden = bus.physicalIndex.map { $0 >= physicalBusCount } ?? false
+                let hidden = !savedLayout.contains(bus)
                 engine.updateBusSettings(bus: bus) { $0 = v; if hidden { $0.deviceUID = nil } }
             }
         }
@@ -1266,7 +1304,7 @@ extension AppState {
         appQueryInFlight = true
         let revision = appTrimRevision
         var requested: [StripID: (AudioDeviceID, String)] = [:]
-        for strip in [StripID.virtualVAIO, .virtualAUX] {
+        for strip in visibleStrips where strip.isVirtual {
             if let uid = strips[strip]?.deviceUID, let device = inputDevices.first(where: { $0.uid == uid }) {
                 requested[strip] = (device.id, uid)
             }
@@ -1352,7 +1390,7 @@ extension AppState {
             let selected = DedicatedDevice.playbackStrip(uid).flatMap { layout.contains($0) ? $0 : nil }
             if systemOutputStrip != selected { systemOutputStrip = selected }
         }
-        for strip in [StripID.virtualVAIO, .virtualAUX] {
+        for strip in visibleStrips where strip.isVirtual {
             var items: [AppVolumeItem] = []
             var supported = false
             if let uid = strips[strip]?.deviceUID, let device = inputDevices.first(where: { $0.uid == uid }) {
@@ -1374,13 +1412,12 @@ extension AppState {
                     }
                 } catch { if appTrimErrors[strip] != error.localizedDescription { appTrimErrors[strip] = error.localizedDescription } }
             } else {
-                let message = L10n.text("VAIO／AUXにAudiomeeter専用デバイスを割り当ててください。")
+                let message = L10n.text("{0}にAudiomeeter専用デバイスを割り当ててください。", [strip.shortName])
                 if appTrimErrors[strip] != message { appTrimErrors[strip] = message }
             }
             if appTrimSupported[strip] != supported { appTrimSupported[strip] = supported }
             items.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            if strip == .virtualVAIO { if vaioAppVolumes != items { vaioAppVolumes = items } }
-            else { if auxAppVolumes != items { auxAppVolumes = items } }
+            if appVolumes[strip] ?? [] != items { appVolumes[strip] = items }
         }
     }
 
@@ -1390,8 +1427,7 @@ extension AppState {
         let status = AppTrimTransport.set(device.id, pid: pid, gain: value.gain)
         guard status == noErr else { audioError = L10n.text("アプリのトリム変更に失敗しました (OSStatus {0})。", [String(describing: status)]); return }
         appTrimRevision += 1
-        if strip == .virtualVAIO, let index = vaioAppVolumes.firstIndex(where: { $0.pid == pid }) { vaioAppVolumes[index].volume = value.gain }
-        if strip == .virtualAUX, let index = auxAppVolumes.firstIndex(where: { $0.pid == pid }) { auxAppVolumes[index].volume = value.gain }
+        if let index = appVolumes[strip]?.firstIndex(where: { $0.pid == pid }) { appVolumes[strip]?[index].volume = value.gain }
         if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier {
             savedAppTrims["\(strip.rawValue):\(bundle)"] = value.gain
             saveSettings()
