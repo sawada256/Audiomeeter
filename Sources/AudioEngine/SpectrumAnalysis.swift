@@ -45,18 +45,27 @@ final class SpectrumFFT {
         real = [Float](repeating:0,count:self.size); imaginary = real
     }
     deinit { vDSP_destroy_fftsetup(setup) }
+    /// Mean power of both channels per bin. Left and right share one complex FFT as real and
+    /// imaginary part: |Z[k]|^2 + |Z[size-k]|^2 is then twice the sum of their powers.
     func powers(_ stereo: [Float]) -> [Float] {
         precondition(stereo.count >= size * 2)
-        var result = [Float](repeating:0,count:size / 2)
-        for channel in 0..<2 {
-            for i in 0..<size { real[i] = stereo[i*2+channel] * window[i]; imaginary[i] = 0 }
+        let count = vDSP_Length(size), half = size / 2
+        var result = [Float](repeating:0,count:half)
+        stereo.withUnsafeBufferPointer { input in
             real.withUnsafeMutableBufferPointer { r in
                 imaginary.withUnsafeMutableBufferPointer { im in
-                    var split = DSPSplitComplex(realp:r.baseAddress!,imagp:im.baseAddress!)
+                    let re = r.baseAddress!, i = im.baseAddress!
+                    vDSP_vmul(input.baseAddress!,2,window,1,re,1,count)
+                    vDSP_vmul(input.baseAddress!+1,2,window,1,i,1,count)
+                    var split = DSPSplitComplex(realp:re,imagp:i)
                     vDSP_fft_zip(setup,&split,1,logSize,FFTDirection(FFT_FORWARD))
+                    vDSP_vsq(re,1,re,1,count)
+                    vDSP_vma(i,1,i,1,re,1,re,1,count)
+                    var gain = scale*scale*0.25
+                    vDSP_vasm(re+1,1,re+size-1,-1,&gain,&result[1],1,vDSP_Length(half-1))
+                    result[0] = re[0]*2*gain
                 }
             }
-            for i in result.indices { result[i] += (real[i]*real[i]+imaginary[i]*imaginary[i])*scale*scale*0.5 }
         }
         return result
     }
