@@ -73,6 +73,11 @@ import Foundation
         old["intellipan"] = ["x": 0.25, "y": -0.5]; old["padMode"] = "INTELLIPAN"
         let migrated = try JSONDecoder().decode(StripSettings.self, from: JSONSerialization.data(withJSONObject: old))
         precondition(migrated.padMode == .colorPan && migrated.colorPad == PadState(x: 0.25, y: -0.5))
+        // The name of an unplugged strip device survives a relaunch; older files have no key.
+        precondition(migrated.deviceName == nil)
+        var named = StripSettings(deviceUID: "usb-mic"); named.deviceName = "USB Mic"
+        let restoredName = try JSONDecoder().decode(StripSettings.self, from: JSONEncoder().encode(named)).deviceName
+        precondition(restoredName == "USB Mic", "A strip's device name must be saved like a bus's")
         let renamed = try JSONDecoder().decode(InputPadMode.self, from: Data(#""COLOR PAN""#.utf8))
         precondition(renamed == .colorPan)
         precondition(DedicatedDevice.returnBus("AudiomeeterB2_UID") == .B2 && DedicatedDevice.returnBus(nil) == nil)

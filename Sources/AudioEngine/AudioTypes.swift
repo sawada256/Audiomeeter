@@ -331,7 +331,7 @@ public struct StripSettings: Codable, Equatable {
     public var pan: Float? = nil // Stereo balance: -1 left, 0 center, +1 right.
     // "intellipan" is the settings key used before the color pad was renamed.
     private enum CodingKeys: String, CodingKey {
-        case deviceUID, channelOffset, leftChannel, rightChannel, gainDB, isMuted, isSolo, routing
+        case deviceUID, deviceName, channelOffset, leftChannel, rightChannel, gainDB, isMuted, isSolo, routing
         case colorPad = "intellipan"
         case dynamics, eq, isKaraoke, padMode, padModulation, padPitch, padFormant, pitchSmooth, pan
     }
