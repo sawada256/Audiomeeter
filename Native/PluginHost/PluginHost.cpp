@@ -26,7 +26,7 @@ struct EditorContent final : Component, private ComponentListener {
 };
 struct EditorWindow final : DocumentWindow {
     explicit EditorWindow(AudioProcessorEditor* editor)
-        : DocumentWindow("VST3 - " + editor->getAudioProcessor()->getName(), Colours::darkgrey, DocumentWindow::allButtons) {
+        : DocumentWindow("VST3 - " + editor->getAudioProcessor()->getName(), Colours::darkgrey, DocumentWindow::maximiseButton|DocumentWindow::closeButton) {
         auto* content=new EditorContent(editor);
         setUsingNativeTitleBar(true); setContentOwned(content,true);
         centreWithSize(content->getWidth(),content->getHeight()); setVisible(true);

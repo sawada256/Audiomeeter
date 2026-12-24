@@ -21,6 +21,8 @@ void vm_juce_editor(void*);
 void vm_juce_hide_editor(void*);
 void vm_juce_release_hidden_editor(void*);
 void vm_return_focus_to_parent(int);
+void vm_configure_worker_application(void);
+void vm_stay_accessory(void);
 const char* vm_juce_name(void*);
 const char* vm_juce_state(void*);
 void vm_juce_restore(void*,const char*);
@@ -102,6 +104,7 @@ public:
         if(shared==MAP_FAILED || shared->magic!=VMW_MAGIC || shared->quantum>VMW_FRAMES) { shared=nullptr;quit();return; }
         wake=sem_open(config["semaphore"].toString().toRawUTF8(),0);
         if(wake==SEM_FAILED) { quit();return; }
+        vm_configure_worker_application();
         char error[1024]={0};
         rate=(double)config["rate"];
         plugin=vm_juce_create_named(config["path"].toString().toRawUTF8(),config["identifier"].toString().toRawUTF8(),rate,shared->quantum,error,sizeof(error));
@@ -183,10 +186,10 @@ public:
     }
     void timerCallback() override {
         auto editor=__atomic_load_n(&shared->editorCommand,__ATOMIC_ACQUIRE);
-        if(editor!=editorSeen) { Process::makeForegroundProcess();vm_juce_editor(plugin); editorSeen=editor; __atomic_store_n(&shared->editorAck,editor,__ATOMIC_RELEASE); }
+        if(editor!=editorSeen) { vm_juce_editor(plugin); editorSeen=editor; __atomic_store_n(&shared->editorAck,editor,__ATOMIC_RELEASE); }
         auto snapshot=__atomic_load_n(&shared->snapshotCommand,__ATOMIC_ACQUIRE);
         const bool visible=vm_juce_editor_visible(plugin);
-        if(editorWasVisible && !visible) vm_return_focus_to_parent((int)getppid());
+        if(editorWasVisible && !visible) { vm_return_focus_to_parent((int)getppid()); vm_stay_accessory(); }
         if(snapshot!=snapshotSeen || (visible && ++snapshots>=20) || (editorWasVisible && !visible)) {
             snapshots=0;saveState();snapshotSeen=snapshot;
             __atomic_store_n(&shared->snapshotAck,snapshot,__ATOMIC_RELEASE);
