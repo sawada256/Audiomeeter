@@ -118,8 +118,18 @@ public final class StereoRingBuffer {
     /// frames evenly instead of a block at a time. The plain fill level jumps by a whole
     /// block whenever the two callbacks slide past each other; a clock control fed with
     /// it answers every slide with an audible pitch bend.
+    ///
+    /// 0 while one side stands still (devices start one after the other; a device can stall):
+    /// the ring then fills or empties because of that, not because the clocks differ,
+    /// and a clock control that learned it would be off pitch for the next half minute.
     public func playbackError(at now: Double = HostClock.now) -> Double {
-        level(now) - Double(vm_counter_load(writeSize)) - reserveFrames
+        guard isMoving(writeStamp, writeSize, now), isMoving(readStamp, readSize, now) else { return 0 }
+        return level(now) - Double(vm_counter_load(writeSize)) - reserveFrames
+    }
+    @inline(__always)
+    private func isMoving(_ stamp: UnsafeMutableRawPointer, _ size: UnsafeMutableRawPointer, _ now: Double) -> Bool {
+        let last = vm_counter_load(stamp) // 0: nothing moved since the reset.
+        return last != 0 && now - Double(bitPattern: last) < max(0.05, 2.5 * Double(vm_counter_load(size)) / playback.rate)
     }
     @inline(__always)
     private func level(_ now: Double) -> Double {
