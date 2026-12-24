@@ -230,6 +230,9 @@ public final class AudiomeeterEngine {
     private var graphRouting = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
     /// Per strip (raw value), the buses it is routed to this cycle (bit = bus raw value).
     private var cycleStripRoutes = [MixerTopology.Mask](repeating: 0, count: MixerTopology.strips)
+    /// Routes mixed in the previous cycle, nil before the first: a route that comes or goes
+    /// is faded over one block, like a mute.
+    private var mixedStripRoutes = [MixerTopology.Mask?](repeating: nil, count: MixerTopology.strips)
     private var graphSidechains = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
     private var renderGraph = SidechainRenderGraph(routingEdges: [], sidechainEdges: [])
     private var nodeLatencies = [Int](repeating: 0, count: MixerTopology.nodes)
@@ -373,6 +376,7 @@ public final class AudiomeeterEngine {
     }
 
     private func resetClockProcessing() {
+        for node in mixedStripRoutes.indices { mixedStripRoutes[node] = nil }
         busAnalysisTap.markDiscontinuity()
         for (_, dsp) in stripDSPs { dsp.reset() }
         for (_, dsp) in busDSPs { dsp.reset() }
@@ -1081,7 +1085,7 @@ public final class AudiomeeterEngine {
                 nodeLatencies[node] = processInserts(chains, target: .strip(strip), position: .post, buffer: mixBuf, upstream: preLatency + (strip.isVirtual ? 0 : InputPadDSP.latencyFrames(mode: setting.padMode ?? .colorPan, smooth: setting.pitchSmooth ?? false, rate: Float(engineSampleRate))), frames: clampedFrames, alignSidechains: sidechainAlignment)
                 applyMute(effectivelyMuted, node: node, buffer: mixBuf, frames: clampedFrames)
                 // Unrouted (e.g. hidden) strips skip the history so its memory is never committed.
-                let routed = cycleStripRoutes[node] != 0
+                let routed = cycleStripRoutes[node] | (mixedStripRoutes[node] ?? 0) != 0
                 if stripNeedsHistory[node] || (routed && (latencyCompensation || sidechainAlignment)) { stripHistories[strip]?.write(mixBuf, frames: clampedFrames) }
                 else { stripHistories[strip]?.invalidate() }
                 // Compute Strip Meter
@@ -1111,7 +1115,7 @@ public final class AudiomeeterEngine {
                 let alignRoutes = latencyCompensation || sidechainAlignment
                 var incomingLatency = 0
                 if alignRoutes {
-                    for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << bus.rawValue) != 0 {
+                    for strip in allStrips where (cycleStripRoutes[strip.rawValue] | (mixedStripRoutes[strip.rawValue] ?? 0)) & (1 << bus.rawValue) != 0 {
                         incomingLatency = max(incomingLatency, nodeLatencies[MixerTopology.node(strip)])
                     }
                 }
@@ -1121,9 +1125,20 @@ public final class AudiomeeterEngine {
                 let receivesParts = cycleHasPartSends && partReceivers & (1 << node) != 0
                 if alignRoutes && receivesParts { incomingLatency = max(incomingLatency, partSendLatency[node]) }
                 memset(bBuf, 0, clampedFrames * 8)
-                for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << bus.rawValue) != 0 {
+                for strip in allStrips where (cycleStripRoutes[strip.rawValue] | (mixedStripRoutes[strip.rawValue] ?? 0)) & (1 << bus.rawValue) != 0 {
                     let delay = alignRoutes ? incomingLatency - nodeLatencies[MixerTopology.node(strip)] : 0
-                    if delay == 0, let source = stripMixBuffers[strip] {
+                    let isOn = cycleStripRoutes[strip.rawValue] & (1 << bus.rawValue) != 0
+                    let wasOn = mixedStripRoutes[strip.rawValue].map { $0 & (1 << bus.rawValue) != 0 } ?? isOn
+                    if isOn != wasOn {
+                        if delay == 0, let source = stripMixBuffers[strip] { routeScratch.update(from: source, count: clampedFrames * 2) }
+                        else { stripHistories[strip]?.read(into: routeScratch, frames: clampedFrames, delay: delay) }
+                        let step: Float = (isOn ? 1 : -1) / Float(clampedFrames)
+                        var gain: Float = isOn ? 0 : 1
+                        for frame in 0..<clampedFrames {
+                            gain += step
+                            bBuf[frame * 2] += routeScratch[frame * 2] * gain; bBuf[frame * 2 + 1] += routeScratch[frame * 2 + 1] * gain
+                        }
+                    } else if delay == 0, let source = stripMixBuffers[strip] {
                         vDSP_vadd(bBuf, 1, source, 1, bBuf, 1, vDSP_Length(clampedFrames * 2))
                     } else {
                         stripHistories[strip]?.read(into: routeScratch, frames: clampedFrames, delay: delay)
@@ -1231,6 +1246,7 @@ public final class AudiomeeterEngine {
             for bus in allBuses { busMeters[bus] = realtimeBusMeters[bus] }
             os_unfair_lock_unlock(stateLock)
         }
+        for node in 0..<MixerTopology.strips { mixedStripRoutes[node] = cycleStripRoutes[node] }
         let elapsed = (mach_absolute_time() - cycleStart) * UInt64(timebase.numer) / UInt64(max(1, timebase.denom))
         vm_counter_store(cycleNanos, elapsed)
         if elapsed > vm_counter_load(cycleMaxNanos) { vm_counter_store(cycleMaxNanos, elapsed) }

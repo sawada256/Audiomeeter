@@ -34,15 +34,18 @@ import Foundation
 
     /// Mute, solo and bus mute must fade the block in which they change.
     static func muteDoesNotClick() throws {
-        enum Change { case stripMute, solo, busMute }
-        for change in [Change.stripMute, .solo, .busMute] {
+        enum Change { case stripMute, solo, busMute, route, delayedRoute }
+        for change in [Change.stripMute, .solo, .busMute, .route, .delayedRoute] {
             let engine = try engine(), strip = StripID.hardware1
             engine.updateStripSettings(strip: strip) { $0.routing = RoutingMatrix(a1: true) }
+            // A slower strip on the same bus: the route is then read from the delay history.
+            if change == .delayedRoute { engine.updateStripSettings(strip: .hardware3) { $0.routing = RoutingMatrix(a1: true); $0.padMode = .pitch } }
             func set(_ on: Bool) {
                 switch change {
                 case .stripMute: engine.updateStripSettings(strip: strip) { $0.isMuted = on }
                 case .solo: engine.updateStripSettings(strip: .hardware2) { $0.isSolo = on }
                 case .busMute: engine.updateBusSettings(bus: .A1) { $0.isMuted = on }
+                case .route, .delayedRoute: engine.updateStripSettings(strip: strip) { $0.routing = RoutingMatrix(a1: !on, b1: true) }
                 }
             }
             var output = [Float]()
@@ -143,6 +146,6 @@ import Foundation
         try nonFiniteInputDoesNotStick()
         try muteDoesNotClick()
         try partSendsAreDelayCompensated()
-        print("Engine review tests passed: non-finite input recovery, click-free mute, para-out delay compensation, low-latency mode")
+        print("Engine review tests passed: non-finite input recovery, click-free mute and routing, para-out delay compensation, low-latency mode")
     }
 }
