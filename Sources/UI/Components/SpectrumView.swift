@@ -63,69 +63,77 @@ import QuartzCore
     }
 }
 
-struct SpectrumAnalyzerView<Content: View>: View {
-    let content: (SpectrumModel, Bool) -> Content
-    let capture: SpectrumCapture
-    let bus: BusID
-    // The control panel must not subscribe to FFT frames; only SpectrumPlot observes them.
-    @State private var model = SpectrumModel()
+/// Analysis settings, shared by every spectrum in the app.
+struct SpectrumControls: View {
+    let model: SpectrumModel
     @AppStorage("spectrumTopDB") private var topDB = 0.0
     @AppStorage("spectrumRangeDB") private var rangeDB = 100.0
-    @AppStorage("spectrumEnabled") private var enabled = false
     @AppStorage("spectrumFPS") private var fps = 20
     @AppStorage("spectrumSize") private var size = 8192
     @AppStorage("spectrumWindow") private var window = "Hann"
     @AppStorage("spectrumAverage") private var average = 0.3
     @AppStorage("spectrumSlope") private var slope = 3.0103
     @AppStorage("spectrumSmoothing") private var smoothing = 1.0/6
-    private var signature: String { "\(fps)-\(enabled)-\(size)-\(window)-\(average)-\(slope)-\(smoothing)" }
-    private func refresh() {
-        guard enabled else { model.stop(capture); return }
-        model.start(capture:capture,bus:bus,size:size,window:SpectrumWindow(rawValue:window) ?? .hann,
-                    average:Float(average),slope:Float(slope),smoothing:Float(smoothing), fps:[20,30,60].contains(fps) ? fps : 20)
+    private func field<Value: Hashable>(_ title: String, _ selection: Binding<Value>, _ options: [(value: Value, title: String)], _ width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(VMTheme.fontLabel).foregroundStyle(VMTheme.textSecondary)
+            VMPicker(title, selection: selection, options: options, width: width, compact: true)
+        }
+    }
+    private var response: Binding<Int> {
+        Binding(get: { size == 2048 && average <= 0.05 && fps == 60 ? 0 : size == 8192 && average == 0.3 && fps == 20 ? 1 : size == 16384 && average == 0.6 && fps == 20 ? 2 : -1 },
+                set: { switch $0 { case 0: size = 2048; average = 0.03; fps = 60; case 1: size = 8192; average = 0.3; fps = 20; default: size = 16384; average = 0.6; fps = 20 } })
     }
     var body: some View {
-        VStack(spacing:4) {
-            HStack {
-                Toggle("SPECTRUM",isOn:$enabled).toggleStyle(.switch)
-                if enabled {
-                    Menu("Response") {
-                        Button("Fast • 2048 / 30 ms / 60 fps") { size = 2048; average = 0.03; fps = 60 }
-                        Button("Balanced • 8192 / 300 ms / 20 fps") { size = 8192; average = 0.3; fps = 20 }
-                        Button("Detailed • 16384 / 600 ms / 20 fps") { size = 16384; average = 0.6; fps = 20 }
-                    }.frame(width:100)
-                    Picker("FPS",selection:$fps) { ForEach([20,30,60],id:\.self) { Text("\($0)").tag($0) } }.frame(width:90)
-                    Picker("FFT",selection:$size) { ForEach([2048,4096,8192,16384],id:\.self) { Text("\($0)").tag($0) } }.frame(width:120)
-                    Picker("Window",selection:$window) { ForEach(SpectrumWindow.allCases,id:\.rawValue) { Text($0.rawValue).tag($0.rawValue) } }.frame(width:155)
-                }
-                Spacer(minLength:0)
-            }.font(.caption).controlSize(.mini)
-            if enabled {
-                HStack {
-                    Picker("Top", selection:$topDB) { ForEach([-60.0,-48,-36,-24,-12,0,12,24],id:\.self) { Text("\(Int($0)) dB").tag($0) } }.frame(width:110)
-                    Picker("Range", selection:$rangeDB) { ForEach([40.0,60,80,100,120],id:\.self) { Text("\(Int($0)) dB").tag($0) } }.frame(width:115)
-                    Button("Auto") { topDB = min(24,max(-60,ceil((Double(model.latestPeak)+6)/12)*12)) }
-                    Spacer(minLength:0)
-                }.font(.caption).controlSize(.mini)
-                HStack {
-                    Picker("Avg",selection:$average) { ForEach([0.0,0.03,0.05,0.1,0.3,0.6,1.0],id:\.self) { Text("\(Int($0*1000)) ms").tag($0) } }.frame(width:120)
-                    Picker("Slope",selection:$slope) { ForEach([0.0,3.0103,4.5,6.0],id:\.self) { Text(String(format:"%.2f dB/oct",$0)).tag($0) } }.frame(width:155)
-                    Picker("Smooth",selection:$smoothing) { Text("1/12 oct").tag(1.0/12);Text("1/6 oct").tag(1.0/6);Text("1/3 oct").tag(1.0/3) }.frame(width:135)
-                Spacer(minLength:0)
-                }.font(.caption).controlSize(.mini)
+        HStack(alignment: .bottom, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.text("応答")).font(VMTheme.fontLabel).foregroundStyle(VMTheme.textSecondary)
+                VMSegmented(L10n.text("応答"), selection: response, options: [(0, L10n.text("速い")), (1, L10n.text("標準")), (2, L10n.text("精密"))], height: 18, fontSize: 10).frame(width: 138)
             }
-        }.padding(.horizontal,12).padding(.vertical,4)
-            .onAppear(perform:refresh).onChange(of:signature) { _, _ in refresh() }.onDisappear { model.stop(capture) }
-        content(model, enabled)
+            field("FPS", $fps, [20, 30, 60].map { ($0, "\($0)") }, 50)
+            field("FFT", $size, [2048, 4096, 8192, 16384].map { ($0, "\($0)") }, 66)
+            field(L10n.text("窓関数"), $window, SpectrumWindow.allCases.map { ($0.rawValue, $0.rawValue) }, 92)
+            field(L10n.text("平均"), $average, [0.0, 0.03, 0.05, 0.1, 0.3, 0.6, 1.0].map { ($0, "\(Int($0 * 1000)) ms") }, 74)
+            field(L10n.text("傾き補正"), $slope, [0.0, 3.0103, 4.5, 6.0].map { ($0, String(format: "%.1f dB/oct", $0)) }, 88)
+            field(L10n.text("平滑化"), $smoothing, [(1.0/12, "1/12 oct"), (1.0/6, "1/6 oct"), (1.0/3, "1/3 oct")], 76)
+            field(L10n.text("上端"), $topDB, [-60.0, -48, -36, -24, -12, 0, 12, 24].map { ($0, "\(Int($0)) dB") }, 68)
+            field(L10n.text("範囲"), $rangeDB, [40.0, 60, 80, 100, 120].map { ($0, "\(Int($0)) dB") }, 68)
+            Button("Auto") { topDB = min(24, max(-60, ceil((Double(model.latestPeak) + 6) / 12) * 12)) }.buttonStyle(.vmCompact).help(L10n.text("現在の音量に合わせて上端を決める"))
+        }
     }
 }
-/// Native layer updates avoid invalidating the SwiftUI EQ/control tree for every FFT frame.
-struct SpectrumPlot: NSViewRepresentable {
+
+/// Runs the analysis while it is on screen, and draws it.
+struct SpectrumPlot: View {
     let model: SpectrumModel
+    let capture: SpectrumCapture
+    let bus: BusID
     @AppStorage("spectrumTopDB") private var topDB = 0.0
     @AppStorage("spectrumRangeDB") private var rangeDB = 100.0
+    @AppStorage("spectrumFPS") private var fps = 20
+    @AppStorage("spectrumSize") private var size = 8192
+    @AppStorage("spectrumWindow") private var window = "Hann"
+    @AppStorage("spectrumAverage") private var average = 0.3
+    @AppStorage("spectrumSlope") private var slope = 3.0103
+    @AppStorage("spectrumSmoothing") private var smoothing = 1.0/6
+    private struct Signature: Equatable { var bus: BusID; var fps, size: Int; var window: String; var average, slope, smoothing: Double }
+    private func refresh() {
+        model.start(capture: capture, bus: bus, size: size, window: SpectrumWindow(rawValue: window) ?? .hann,
+                    average: Float(average), slope: Float(slope), smoothing: Float(smoothing), fps: [20, 30, 60].contains(fps) ? fps : 20)
+    }
+    var body: some View {
+        SpectrumCurve(model: model, topDB: topDB, rangeDB: rangeDB, colour: NSColor(theme: VMTheme.p.meterLow)).allowsHitTesting(false).accessibilityHidden(true)
+            .onAppear(perform: refresh).onDisappear { model.stop(capture) }
+            .onChange(of: Signature(bus: bus, fps: fps, size: size, window: window, average: average, slope: slope, smoothing: smoothing)) { _, _ in refresh() }
+    }
+}
+/// Native layer updates avoid invalidating the SwiftUI tree for every FFT frame.
+private struct SpectrumCurve: NSViewRepresentable {
+    let model: SpectrumModel
+    let topDB: Double, rangeDB: Double
+    let colour: NSColor
     func makeNSView(context: Context) -> SpectrumLayerView { SpectrumLayerView(frames: model.frames) }
-    func updateNSView(_ view: SpectrumLayerView, context: Context) { view.frames = model.frames; view.model = model; view.topDB = topDB; view.rangeDB = rangeDB; view.needsLayout = true }
+    func updateNSView(_ view: SpectrumLayerView, context: Context) { view.frames = model.frames; view.model = model; view.topDB = topDB; view.rangeDB = rangeDB; view.colour = colour; view.needsLayout = true }
     static func dismantleNSView(_ view: SpectrumLayerView, coordinator: ()) { view.stop() }
 }
 final class SpectrumLayerView: NSView {
@@ -133,6 +141,7 @@ final class SpectrumLayerView: NSView {
     weak var model: SpectrumModel?
     var topDB = 0.0
     var rangeDB = 100.0
+    var colour = NSColor.systemGreen { didSet { if colour != oldValue { applyColour() } } }
     private let curve = CAShapeLayer()
     private var bins = [Float]()
     private var lastUpdate: CFTimeInterval = 0
@@ -140,11 +149,15 @@ final class SpectrumLayerView: NSView {
         self.frames = frames
         super.init(frame: .zero)
         wantsLayer = true
-        curve.strokeColor = NSColor.systemGreen.withAlphaComponent(0.75).cgColor
-        curve.fillColor = nil; curve.lineWidth = 1
+        applyColour(); curve.lineWidth = 1; layer?.masksToBounds = true
         layer?.addSublayer(curve)
     }
     required init?(coder: NSCoder) { fatalError() }
+    private func applyColour() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        curve.strokeColor = colour.withAlphaComponent(0.7).cgColor; curve.fillColor = colour.withAlphaComponent(0.13).cgColor
+        CATransaction.commit()
+    }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -172,8 +185,11 @@ final class SpectrumLayerView: NSView {
         for i in bins.indices {
             let point = CGPoint(x: bounds.width * CGFloat(i) / CGFloat(max(1,bins.count-1)),
                                 y: bounds.height * (1-CGFloat(min(rangeDB,max(0,topDB-Double(bins[i]))))/rangeDB))
-            if i == 0 { result.move(to: point) } else { result.addLine(to: point) }
+            if i == 0 { result.move(to: CGPoint(x: -2, y: -2)); result.addLine(to: CGPoint(x: -2, y: point.y)) }
+            result.addLine(to: point)
         }
+        // Closed below the visible area, so that the outline shows the curve only.
+        if !bins.isEmpty { result.addLine(to: CGPoint(x: bounds.width + 2, y: -2)); result.closeSubpath() }
         return result
     }
     override func layout() {
@@ -203,14 +219,13 @@ final class SpectrumLayerView: NSView {
 struct SpectrumAxis: View {
     @AppStorage("spectrumTopDB") private var topDB = 0.0
     @AppStorage("spectrumRangeDB") private var rangeDB = 100.0
+    var ticks = 5
     var body: some View {
         GeometryReader { geo in
-            ForEach(0..<4,id:\.self) { tick in
-                let db = Int(topDB-rangeDB*Double(tick)/3)
-                Text("\(db)").font(.system(size:9,design:.monospaced)).foregroundStyle(.green.opacity(0.8))
-                    .position(x:22,y:max(10,min(geo.size.height-22,geo.size.height*CGFloat(tick)/3)))
+            ForEach(0..<ticks, id: \.self) { tick in
+                Text("\(Int(topDB - rangeDB * Double(tick) / Double(ticks - 1)))").font(VMTheme.font(9, .medium, digits: true)).foregroundStyle(VMTheme.p.meterLow.opacity(0.9))
+                    .position(x: geo.size.width / 2, y: geo.size.height * CGFloat(tick) / CGFloat(ticks - 1))
             }
-            Text("dB*").font(.system(size:8)).foregroundStyle(.green.opacity(0.8)).position(x:22,y:geo.size.height-8)
-        }.frame(width:44).help(L10n.text("スペクトラムの表示値（Slope補正後）。EQゲインとは別の軸です。"))
+        }.help(L10n.text("スペクトラムの表示値（Slope補正後）。EQゲインとは別の軸です。"))
     }
 }

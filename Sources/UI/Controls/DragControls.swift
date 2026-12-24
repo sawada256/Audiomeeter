@@ -157,12 +157,14 @@ public struct RotaryKnobView: View {
     public let isLogarithmic: Bool
     var tint: Color?
     var diameter: CGFloat
+    /// false where a value box stands below the knob.
+    var showsValue: Bool
     var ended: (() -> Void)?
     @Environment(\.isEnabled) private var enabled
 
-    public init(title: String, value: Binding<Float>, range: ClosedRange<Float>, defaultValue: Float = 0, unit: String = "", isDB: Bool = false, isLogarithmic: Bool = false, tint: Color? = nil, diameter: CGFloat = 32, ended: (() -> Void)? = nil) {
+    public init(title: String, value: Binding<Float>, range: ClosedRange<Float>, defaultValue: Float = 0, unit: String = "", isDB: Bool = false, isLogarithmic: Bool = false, tint: Color? = nil, diameter: CGFloat = 32, showsValue: Bool = true, ended: (() -> Void)? = nil) {
         self.title = title; self._value = value; self.range = range; self.defaultValue = defaultValue
-        self.unit = unit; self.isDB = isDB; self.isLogarithmic = isLogarithmic; self.tint = tint; self.diameter = diameter; self.ended = ended
+        self.unit = unit; self.isDB = isDB; self.isLogarithmic = isLogarithmic; self.tint = tint; self.diameter = diameter; self.showsValue = showsValue; self.ended = ended
     }
     private var scale: ControlScale { ControlScale(range: Double(range.lowerBound)...Double(range.upperBound), logarithmic: isLogarithmic) }
     private func quantised(_ position: Double) -> Float {
@@ -182,8 +184,8 @@ public struct RotaryKnobView: View {
             Text(title).font(VMTheme.fontLabel).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(VMTheme.textSecondary)
             Canvas { context, size in Self.draw(&context, size, position: position, origin: origin, changed: changed, tint: colour) }
                 .frame(width: diameter, height: diameter)
-            Text(text).font(VMTheme.font(9, .semibold, digits: true)).lineLimit(1).minimumScaleFactor(0.75)
-                .foregroundStyle(changed ? VMTheme.textAccent : VMTheme.textPrimary).frame(height: 12)
+            if showsValue { Text(text).font(VMTheme.font(9, .semibold, digits: true)).lineLimit(1).minimumScaleFactor(0.75)
+                .foregroundStyle(changed ? VMTheme.textAccent : VMTheme.textPrimary).frame(height: 12) }
         }
         .frame(minWidth: 34, maxWidth: 54)
         .overlay(DragSurface(position: position, mode: .vertical, label: title, valueText: text, scrollStep: 0.01,

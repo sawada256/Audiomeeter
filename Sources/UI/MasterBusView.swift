@@ -152,13 +152,16 @@ struct EQMiniCurve: View, Equatable {
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(VMTheme.display))
             context.fill(Path(CGRect(x: 0, y: size.height / 2, width: size.width, height: 0.5)), with: .color(VMTheme.displayText.opacity(0.4)))
-            var curve = Path()
-            let response = ParametricEQ6Band.responseCurve(config: config, sampleRate: sampleRate, points: 81)
-            for i in 0...80 {
-                let point = CGPoint(x: size.width * CGFloat(i) / 80, y: size.height * (0.5 - CGFloat(min(24, max(-24, response[i]))) / 48))
-                if i == 0 { curve.move(to: point) } else { curve.addLine(to: point) }
+            for layer in EQLayer.allCases where layer == .stereo || config.isActive(layer) {
+                let response = ParametricEQ.responseCurve(config[layer], sampleRate: sampleRate, points: 81)
+                var curve = Path()
+                for i in 0...80 {
+                    let point = CGPoint(x: size.width * CGFloat(i) / 80, y: size.height * (0.5 - CGFloat(min(24, max(-24, response[i]))) / 48))
+                    if i == 0 { curve.move(to: point) } else { curve.addLine(to: point) }
+                }
+                let colour = !enabled ? VMTheme.displayText.opacity(0.7) : layer == .stereo ? VMTheme.on : EQColours.layer(layer)
+                context.stroke(curve, with: .color(colour), lineWidth: layer == .stereo ? 1.3 : 1)
             }
-            context.stroke(curve, with: .color(enabled ? VMTheme.on : VMTheme.displayText.opacity(0.7)), lineWidth: 1.3)
         }
         .clipShape(VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1)).contentShape(Rectangle())
     }

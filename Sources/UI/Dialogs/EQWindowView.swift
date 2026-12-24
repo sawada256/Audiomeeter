@@ -1,461 +1,186 @@
 import SwiftUI
 
+/// Bus EQ: graph, band list and the controls of the selected band.
 struct EQWindowView: View {
     @ObservedObject var appState: AppState
     let bus: BusID
-    var onClose: () -> Void = { DialogCenter.shared.close() }
+    // Not observed here: a drag changes it many times a second and only the parts that
+    // show the bands need to follow.
+    @State private var editor: EQEditor
+    @State private var spectrum = SpectrumModel()
+    @State private var showsSpectrumSettings = false
+    @AppStorage("eqRangeDB") private var range = 12
+    @AppStorage("spectrumEnabled") private var spectrumEnabled = false
 
-    @State private var selectedBandIndex: Int = 0
-    @State private var dragConfig: MasterEQConfig?
-    @State private var lastDragUpdate: TimeInterval = 0
-
-    private var config: MasterEQConfig {
-        dragConfig ?? appState.buses[bus]?.eqConfig ?? MasterEQConfig()
+    init(appState: AppState, bus: BusID) {
+        self.appState = appState; self.bus = bus
+        _editor = State(initialValue: EQEditor(appState: appState, bus: bus))
     }
-
-    private func previewDrag(_ index: Int, location: CGPoint, size: CGSize) {
-        if selectedBandIndex != index { selectedBandIndex = index }
-        var next = config
-        guard next.bands.indices.contains(index) else { return }
-        next.bands[index].freqHz = xToFreq(location.x, width: size.width)
-        next.bands[index].gainDB = yToDB(location.y, height: size.height)
-        dragConfig = next
-        appState.previewBusEQConfig(bus: bus, config: next)
-    }
-
-    private func finishDrag() {
-        guard let next = dragConfig else { return }
-        appState.setBusEQConfig(bus: bus, config: next)
-        dragConfig = nil; lastDragUpdate = 0
-    }
-
-    private func hasPreset(_ slot: Int) -> Bool {
-        guard let presets = appState.eqPresets[bus.rawValue], presets.indices.contains(slot) else { return false }
-        return presets[slot] != nil
-    }
-
-    private let bandColors: [Color] = [
-        Color(red: 0.95, green: 0.35, blue: 0.35), // Band 1 Red
-        Color(red: 0.95, green: 0.65, blue: 0.20), // Band 2 Orange
-        Color(red: 0.90, green: 0.85, blue: 0.25), // Band 3 Yellow
-        Color(red: 0.35, green: 0.85, blue: 0.45), // Band 4 Green
-        Color(red: 0.25, green: 0.75, blue: 0.95), // Band 5 Cyan
-        Color(red: 0.75, green: 0.45, blue: 0.95)  // Band 6 Purple
-    ]
+    private func hasPreset(_ slot: Int) -> Bool { appState.eqPresets[bus.rawValue].map { $0.indices.contains(slot) && $0[slot] != nil } ?? false }
 
     var body: some View {
-        ScrollView(.vertical) {
-        VStack(spacing: 0) {
-            // Header Bar
-            HStack(spacing: 12) {
-                Circle()
-                    .fill(config.isEnabled ? VMTheme.faderCyanLine : Color.gray)
-                    .frame(width: 10, height: 10)
-                    .shadow(color: config.isEnabled ? VMTheme.faderCyanLine : Color.clear, radius: 4)
-
-                Text("MASTER 6-BAND EQUALIZER: \(bus.name) (\(bus.defaultLabel))")
-                    .font(VMTheme.fontTitle)
-                    .foregroundColor(VMTheme.textPrimary)
-
-                Spacer()
-
-                // Master EQ On/Off
-                Button(action: {
-                    appState.toggleBusEQ(bus: bus)
-                }) {
-                    Text(config.isEnabled ? "EQ ACTIVE" : "BYPASS")
-                        .font(VMTheme.fontSmallBold)
-                        .foregroundColor(config.isEnabled ? Color.black : VMTheme.textSecondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(config.isEnabled ? VMTheme.faderCyanLine : VMTheme.panelBorder)
-                        .cornerRadius(4)
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                // Reset Flat
-                Button(action: {
-                    appState.resetBusEQ(bus: bus)
-                }) {
-                    Text("RESET FLAT")
-                        .font(VMTheme.fontSmallBold)
-                        .foregroundColor(VMTheme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(VMTheme.panelBorder.opacity(0.6))
-                        .cornerRadius(4)
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                // Prominent Close Button
-                Button(action: onClose) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("CLOSE")
-                            .font(VMTheme.fontSmallBold)
-                    }
-                    .foregroundColor(Color.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color.red.opacity(0.75))
-                    .cornerRadius(4)
-                }
-                .buttonStyle(PlainButtonStyle())
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(VMTheme.panelBackgroundDark)
-
-            Divider().background(VMTheme.panelBorder)
-
-            HStack(spacing: 16) {
-                Text("EQ PRESETS").font(VMTheme.fontSmallBold)
-                ForEach(0..<3) { slot in
-                    HStack(spacing: 4) {
-                        Button(L10n.text("{0} 呼出", [String(describing: slot + 1)])) { appState.loadEQPreset(bus: bus, slot: slot) }
-                            .disabled(!hasPreset(slot))
-                        Button(L10n.text("保存")) { appState.saveEQPreset(bus: bus, slot: slot) }
-                            .help(L10n.text("現在のEQをプリセット{0}に保存・上書き", [String(describing: slot + 1)]))
-                    }
-                }
-                Spacer()
-            }
-            .controlSize(.small).padding(.horizontal, 16).padding(.vertical, 8)
-
-            SpectrumAnalyzerView(content: { spectrumModel, spectrumEnabled in
-
-            // Frequency Response Graph (Logarithmic 20Hz - 20kHz, -18dB - +18dB)
-            GeometryReader { geo in
-                let response = ParametricEQ6Band.responseCurve(config: config, sampleRate: Float(appState.engineSampleRate))
+        DialogFrame(title: "EQ", subtitle: "\(bus.name) · \(appState.outputDevice(bus)?.name ?? L10n.text("未使用"))", width: 900, height: 640, accessory: {
+            presets
+            Toggle("ON", isOn: Binding(get: { appState.buses[bus]?.isEQEnabled ?? false }, set: { editor.setEnabled($0) })).fixedSize()
+        }) {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    EQLayerPicker(editor: editor)
+                    EQHistoryButtons(editor: editor)
+                    Spacer(minLength: 8)
+                    Toggle(L10n.text("スペクトラム"), isOn: $spectrumEnabled).fixedSize()
+                    if spectrumEnabled { Button { showsSpectrumSettings.toggle() } label: { Image(systemName: "slider.horizontal.3") }.buttonStyle(.vmCompact).help(L10n.text("スペクトラムの表示設定")).accessibilityLabel(L10n.text("スペクトラムの表示設定")) }
+                    VMSegmented(L10n.text("ゲインの表示範囲"), selection: $range, options: [6, 12, 24].map { ($0, "±\($0)") }, height: 20, fontSize: 10).frame(width: 126).help(L10n.text("ゲインの表示範囲"))
+                }.padding(.horizontal, 12).frame(height: 38)
+                if spectrumEnabled && showsSpectrumSettings { SpectrumControls(model: spectrum).padding(.horizontal, 12).padding(.bottom, 8) }
                 ZStack {
-                    // Background & Grid
-                    Rectangle()
-                        .fill(Color(red: 0.07, green: 0.08, blue: 0.11))
-
-                    if spectrumEnabled { SpectrumPlot(model: spectrumModel).allowsHitTesting(false) }
-
-                    // Grid Lines (dB)
-                    ForEach([-12, -6, 0, 6, 12], id: \.self) { db in
-                        let y = dbToY(Float(db), height: geo.size.height)
-                        Path { path in
-                            path.move(to: CGPoint(x: 0, y: y))
-                            path.addLine(to: CGPoint(x: geo.size.width, y: y))
-                        }
-                        .stroke(db == 0 ? Color.white.opacity(0.4) : Color.white.opacity(0.08), lineWidth: db == 0 ? 1.2 : 0.5)
-
-                        Text("\(db > 0 ? "+" : "")\(db) dB")
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundColor(Color.gray.opacity(0.8))
-                            .position(x: 28, y: y - 7)
+                    VMTheme.display
+                    if spectrumEnabled {
+                        SpectrumPlot(model: spectrum, capture: appState.spectrumCapture, bus: bus)
+                            .padding(EdgeInsets(top: EQPlot.insets.top, leading: EQPlot.insets.left, bottom: EQPlot.insets.bottom, trailing: EQPlot.insets.right))
+                        SpectrumAxis().frame(width: EQPlot.insets.right).padding(.top, EQPlot.insets.top).padding(.bottom, EQPlot.insets.bottom).frame(maxWidth: .infinity, alignment: .trailing)
                     }
+                    EQGraph(editor: editor, sampleRate: Float(appState.engineSampleRate), range: Float(range), skin: VMTheme.skin)
+                }
+                .frame(minHeight: 190, maxHeight: .infinity)
+                .overlay(alignment: .top) { Rectangle().fill(VMTheme.panelBorder).frame(height: 1) }.overlay(alignment: .bottom) { Rectangle().fill(VMTheme.panelBorder).frame(height: 1) }
+                EQBandControls(editor: editor)
+            }
+        }
+        .onAppear { if editor.bands(.stereo).contains(where: { $0.usesGain && abs($0.gainDB) > Float(range) }) { range = 24 } }
+        .onChange(of: appState.buses[bus]) { _, _ in editor.adoptExternal() }
+        .onDisappear { editor.finish() }
+    }
 
-                    // Grid Lines (Frequency)
-                    ForEach([30, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000], id: \.self) { freq in
-                        let x = freqToX(Float(freq), width: geo.size.width)
-                        Path { path in
-                            path.move(to: CGPoint(x: x, y: 0))
-                            path.addLine(to: CGPoint(x: x, y: geo.size.height))
-                        }
-                        .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+    private var presets: some View {
+        VMMenu {
+            Section(L10n.text("ファクトリー")) { ForEach(EQFactoryPreset.all) { preset in Button(preset.id) { editor.apply(preset) } } }
+            Section(L10n.text("ユーザー（{0}）", [bus.name])) {
+                ForEach(0..<3, id: \.self) { slot in Button(L10n.text("プリセット{0}を呼び出す", [String(slot + 1)])) { editor.finish(); appState.loadEQPreset(bus: bus, slot: slot) }.disabled(!hasPreset(slot)) }
+            }
+            Section {
+                Menu(L10n.text("現在の設定を保存")) { ForEach(0..<3, id: \.self) { slot in Button(hasPreset(slot) ? L10n.text("プリセット{0}に上書き", [String(slot + 1)]) : L10n.text("プリセット{0}に保存", [String(slot + 1)])) { editor.finish(); appState.saveEQPreset(bus: bus, slot: slot) } } }
+                Button(L10n.text("すべてフラットに戻す")) { editor.resetAll() }
+            }
+        } label: { VMMenuLabel(text: L10n.text("プリセット"), font: VMTheme.font(11.5, .medium), height: 25) }.frame(width: 120)
+    }
+}
 
-                        Text(freq >= 1000 ? "\(freq / 1000)k" : "\(freq)")
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundColor(Color.gray.opacity(0.8))
-                            .position(x: min(geo.size.width-15,max(15,x)), y: geo.size.height - 10)
-                    }
-
-                    // Fill under curve
-                    Path { path in
-                        let steps = 200
-                        let zeroY = dbToY(0, height: geo.size.height)
-                        path.move(to: CGPoint(x: 0, y: zeroY))
-                        for i in 0...steps {
-                            let normX = Float(i) / Float(steps)
-                            let responseDB = response[i]
-                            let y = dbToY(responseDB, height: geo.size.height)
-                            path.addLine(to: CGPoint(x: CGFloat(normX) * geo.size.width, y: y))
-                        }
-                        path.addLine(to: CGPoint(x: geo.size.width, y: zeroY))
-                        path.closeSubpath()
-                    }
-                    .fill(
-                        LinearGradient(
-                            colors: [config.isEnabled ? VMTheme.faderCyanLine.opacity(0.3) : Color.gray.opacity(0.15), Color.clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-
-                    // Combined EQ Response Stroke Curve
-                    Path { path in
-                        let steps = 200
-                        for i in 0...steps {
-                            let normX = Float(i) / Float(steps)
-                            let responseDB = response[i]
-                            let y = dbToY(responseDB, height: geo.size.height)
-                            let pt = CGPoint(x: CGFloat(normX) * geo.size.width, y: y)
-
-                            if i == 0 {
-                                path.move(to: pt)
-                            } else {
-                                path.addLine(to: pt)
-                            }
-                        }
-                    }
-                    .stroke(
-                        config.isEnabled ? VMTheme.faderCyanLine : Color.gray.opacity(0.7),
-                        lineWidth: 2.5
-                    )
-                    .shadow(color: config.isEnabled ? VMTheme.faderCyanLine.opacity(0.7) : Color.clear, radius: 4)
-
-                    // Draggable Control Points for each of the 6 bands
-                    ForEach(0..<min(6, config.bands.count), id: \.self) { idx in
-                        let band = config.bands[idx]
-                        let ptX = freqToX(band.freqHz, width: geo.size.width)
-                        let ptY = dbToY(band.gainDB, height: geo.size.height)
-                        let isSelected = selectedBandIndex == idx
-
-                        ZStack {
-                            Circle()
-                                .fill(bandColors[idx].opacity(band.isEnabled ? 1.0 : 0.4))
-                                .frame(width: isSelected ? 20 : 16, height: isSelected ? 20 : 16)
-                                .overlay(
-                                    Circle().stroke(Color.white, lineWidth: isSelected ? 2.5 : 1.2)
-                                )
-                                .shadow(color: bandColors[idx], radius: isSelected ? 8 : 3)
-
-                            Text("\(idx + 1)")
-                                .font(.system(size: 9, weight: .black))
-                                .foregroundColor(.black)
-                        }
-                        .position(x: ptX, y: ptY)
-                        .gesture(
-                            DragGesture(minimumDistance: 1)
-                                .onChanged { val in
-                                    let now = ProcessInfo.processInfo.systemUptime
-                                    guard now-lastDragUpdate >= 1.0/60 else { return }
-                                    lastDragUpdate = now
-                                    previewDrag(idx, location: val.location, size: geo.size)
-                                }
-                                .onEnded { val in
-                                    // Commit the exact release point, including any throttled last event.
-                                    previewDrag(idx, location: val.location, size: geo.size)
-                                    finishDrag()
-                                }
-                        )
-                        .onTapGesture {
-                            selectedBandIndex = idx
-                        }
+/// STEREO / MID / SIDE, with a dot on every layer that changes the sound.
+private struct EQLayerPicker: View {
+    @ObservedObject var editor: EQEditor
+    private func name(_ layer: EQLayer) -> String { switch layer { case .stereo: return "STEREO"; case .mid: return "MID"; case .side: return "SIDE" } }
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(EQLayer.allCases) { layer in
+                Button { editor.commit(); editor.layer = layer } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(editor.config.isActive(layer) ? EQColours.layer(layer) : .clear).overlay(Circle().strokeBorder(VMTheme.p.isLight ? Color.black.opacity(0.5) : EQColours.layer(layer).opacity(0.7), lineWidth: 1)).frame(width: 7, height: 7)
+                        Text(name(layer)).font(VMTheme.font(11, .bold))
                     }
                 }
+                .buttonStyle(KeyButtonStyle(active: editor.layer == layer, height: 22)).frame(width: 82).accessibilityAddTraits(editor.layer == layer ? .isSelected : [])
             }
-            .padding(.trailing,44)
-            .overlay(alignment:.trailing) { if spectrumEnabled { SpectrumAxis().allowsHitTesting(false) } }
-            .frame(height: 270)
-            .onDisappear { finishDrag() }
-            }, capture: appState.spectrumCapture, bus: bus)
+        }.help(L10n.text("STEREOは全体、MIDは中央（L+R）、SIDEは左右の広がり（L−R）だけに掛かります。3つは直列に働きます"))
+    }
+}
 
-            Divider().background(VMTheme.panelBorder)
+private struct EQHistoryButtons: View {
+    @ObservedObject var editor: EQEditor
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { editor.undo() } label: { Image(systemName: "arrow.uturn.backward") }.keyboardShortcut("z", modifiers: .command).disabled(editor.undoStack.isEmpty).help(L10n.text("元に戻す")).accessibilityLabel(L10n.text("元に戻す"))
+            Button { editor.redo() } label: { Image(systemName: "arrow.uturn.forward") }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(editor.redoStack.isEmpty).help(L10n.text("やり直す")).accessibilityLabel(L10n.text("やり直す"))
+            HoldButton(title: L10n.text("比較"), systemImage: nil, tip: L10n.text("押している間だけEQなしの音を聞く")) { editor.setComparing($0) }
+        }.buttonStyle(.vmCompact)
+    }
+}
 
-            // 6-Band Detailed Controls Strip
-            ScrollView(.horizontal, showsIndicators: true) {
+/// Acts while the mouse is down.
+struct HoldButton: View {
+    let title: String
+    var systemImage: String?
+    let tip: String
+    let changed: (Bool) -> Void
+    var body: some View {
+        Button {} label: { if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) } }
+            .buttonStyle(Style(changed: changed)).help(tip)
+    }
+    private struct Style: ButtonStyle {
+        let changed: (Bool) -> Void
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(VMTheme.font(10.5, .semibold)).foregroundStyle(configuration.isPressed ? VMTheme.onText : VMTheme.textPrimary).lineLimit(1)
+                .padding(.horizontal, 7).frame(minHeight: 20)
+                .background(KeyCap(style: KeyStyle(fill: configuration.isPressed ? VMTheme.on : VMTheme.raised, border: VMTheme.panelBorder, text: VMTheme.textPrimary)))
+                .contentShape(Rectangle())
+                .onChange(of: configuration.isPressed) { _, pressed in changed(pressed) }
+        }
+    }
+}
+
+/// Band list and the controls of the selected band.
+private struct EQBandControls: View {
+    @ObservedObject var editor: EQEditor
+    private func band(_ index: Int, _ key: WritableKeyPath<EQBandConfig, Float>) -> Binding<Float> {
+        Binding(get: { editor.bands.indices.contains(index) ? editor.bands[index][keyPath: key] : 0 }, set: { value in editor.editBand(index) { $0[keyPath: key] = value } })
+    }
+    private func double(_ value: Binding<Float>) -> Binding<Double> { Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Float($0) }) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 3) {
+                ForEach(Array(editor.bands.enumerated()), id: \.element.id) { index, band in chip(index, band) }
+                Button { editor.add(frequency: 1000, gain: 0); editor.commit() } label: { Image(systemName: "plus") }.buttonStyle(.vmCompact).disabled(!editor.canAdd)
+                    .help(L10n.text("バンドを追加（グラフのダブルクリックでも追加できます。最大{0}）", [String(MasterEQConfig.maximumBands)])).accessibilityLabel(L10n.text("バンドを追加"))
+                Spacer(minLength: 0)
+                Button(L10n.text("フラット")) { editor.resetLayer() }.buttonStyle(.vmCompact).help(L10n.text("表示中のSTEREO / MID / SIDEだけをフラットに戻す"))
+            }.padding(.horizontal, 12).frame(height: 42)
+            Rectangle().fill(VMTheme.panelBorder).frame(height: 1)
+            Group {
+                if let index = editor.selection, let band = editor.selectedBand { controls(index, band) } else {
+                    SettingsNote(L10n.text("点をドラッグ: 周波数とゲイン ／ ホイール・ピンチ: Q ／ ダブルクリック: 追加・ゲイン0 ／ 右クリック: 種類と削除 ／ Shift: 微調整 ／ ⌘: 軸を固定"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }.frame(height: 108).padding(.horizontal, 16)
+        }.background(VMTheme.panelBackgroundDark)
+    }
+    private func chip(_ index: Int, _ band: EQBandConfig) -> some View {
+        let selected = editor.selection == index, colour = EQColours.band(band.id)
+        return Button { editor.selection = selected ? nil : index } label: {
+            HStack(spacing: 4) {
+                Text("\(index + 1)").font(VMTheme.font(9.5, .bold)).foregroundStyle(band.isEnabled ? .black : VMTheme.textSecondary).frame(width: 16, height: 16)
+                    .background(Circle().fill(band.isEnabled ? colour : .clear)).overlay(Circle().strokeBorder(band.isEnabled ? .black.opacity(0.35) : VMTheme.textSecondary, lineWidth: 1))
+                Text(band.freqHz >= 1000 ? String(format: "%.1fk", band.freqHz / 1000) : String(format: "%.0f", band.freqHz)).font(VMTheme.font(9.5, .medium, digits: true)).foregroundStyle(VMTheme.textPrimary).lineLimit(1).minimumScaleFactor(0.8)
+            }.frame(width: 58, height: 25)
+                .background(selected ? VMTheme.raised : VMTheme.grooveDark, in: VMTheme.shape).overlay(VMTheme.shape.strokeBorder(selected ? VMTheme.textPrimary : VMTheme.panelBorder, lineWidth: 1)).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(L10n.text("バンド{0}", [String(index + 1)])).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    private func parameter(_ title: String, _ value: Binding<Float>, _ range: ClosedRange<Float>, _ neutral: Float, unit: String = "", log: Bool, step: Double, format: @escaping (Double) -> String, _ tint: Color) -> some View {
+        VStack(spacing: 3) {
+            RotaryKnobView(title: title, value: value, range: range, defaultValue: neutral, unit: unit, isDB: unit == "dB", isLogarithmic: log, tint: tint, diameter: 46, showsValue: false) { editor.commit() }
+            VMValueBox(value: double(value), range: Double(range.lowerBound)...Double(range.upperBound), logarithmic: log, step: step, label: title, format: format, width: 82) { editor.commit() }
+        }
+    }
+    private func controls(_ index: Int, _ band: EQBandConfig) -> some View {
+        let colour = EQColours.band(band.id)
+        return HStack(spacing: 22) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    ForEach(0..<min(6, config.bands.count), id: \.self) { idx in
-                        let band = config.bands[idx]
-                        bandCard(band: band, index: idx)
-                    }
+                    Text(L10n.text("バンド{0}", [String(index + 1)])).font(VMTheme.font(12.5, .bold))
+                    Toggle("ON", isOn: Binding(get: { band.isEnabled }, set: { on in editor.editBand(index) { $0.isEnabled = on }; editor.commit() })).fixedSize()
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                VMPicker(L10n.text("種類"), selection: Binding(get: { band.type }, set: { editor.setType($0, index) }), options: FilterType.allCases.map { ($0, EQBandConfig(id: 0, type: $0, freqHz: 1000).shortType) }, width: 130)
+                VMPicker(L10n.text("傾き"), selection: Binding(get: { band.sections }, set: { slope in editor.editBand(index) { $0.slope = slope }; editor.commit() }), options: (1...EQSection.perBand).map { ($0, "\($0 * 12) dB/oct") }, width: 130)
+                    .disabled(!band.isCut).opacity(band.isCut ? 1 : 0)
             }
-            .frame(height: 276)
-            .background(VMTheme.panelBackgroundDark)
-
-            Divider().background(VMTheme.panelBorder)
-
-            // Bottom Status / Help Bar
-            HStack {
-                Text("• Drag markers 1-6 directly on graph to tune Frequency & Gain. Double click any knob to reset.")
-                    .font(.system(size: 10))
-                    .foregroundColor(VMTheme.textSecondary)
-
-                Spacer()
-
-                Button(action: onClose) {
-                    Text("Done")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(Color.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 6)
-                        .background(VMTheme.btnA)
-                        .cornerRadius(4)
-                }
-                .buttonStyle(PlainButtonStyle())
+            parameter("FREQ", self.band(index, \.freqHz), MasterEQConfig.frequencyRange, 1000, unit: "Hz", log: true, step: 0.1, format: { RotaryKnobView.format(Float($0), unit: "Hz", isDB: false) }, colour)
+            parameter("GAIN", self.band(index, \.gainDB), MasterEQConfig.gainRange, 0, unit: "dB", log: false, step: 0.1, format: { String(format: "%+.1f dB", $0) }, colour).disabled(!band.usesGain)
+            parameter("Q", self.band(index, \.q), MasterEQConfig.qRange, band.type == .peaking ? 1 : band.type == .notch ? 4 : 0.707, log: true, step: 0.001, format: { String(format: "%.2f", $0) }, colour)
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 8) {
+                HoldButton(title: L10n.text("帯域を試聴"), systemImage: "ear", tip: L10n.text("押している間だけ、このバンドが触れる帯域だけを聞く")) { $0 ? editor.beginAudition(index) : editor.endAudition() }
+                Button { editor.remove(index) } label: { Label(L10n.text("削除"), systemImage: "trash") }.buttonStyle(.vmDestructive)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(VMTheme.panelBackgroundDark)
         }
-        }
-        .frame(width: 820, height: min(720, max(500, (NSScreen.main?.visibleFrame.height ?? 800) - 60)))
-        .background(VMTheme.backgroundDark)
-        .cornerRadius(8)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(VMTheme.panelBorder, lineWidth: 1.5)
-        )
-        .shadow(color: Color.black.opacity(0.85), radius: 16)
-    }
-
-    // Individual Band Card
-    @ViewBuilder
-    private func bandCard(band: EQBandConfig, index: Int) -> some View {
-        let isSelected = selectedBandIndex == index
-
-        VStack(spacing: 4) {
-            // Band Header
-            HStack {
-                Circle()
-                    .fill(bandColors[index])
-                    .frame(width: 8, height: 8)
-
-                Text("BAND \(index + 1)")
-                    .font(VMTheme.fontSmallBold)
-                    .foregroundColor(bandColors[index])
-
-                Spacer()
-
-                // On/Off Toggle
-                Button(action: {
-                    appState.setBusEQBand(bus: bus, bandIndex: index, isEnabled: !band.isEnabled)
-                }) {
-                    Text(band.isEnabled ? "ON" : "OFF")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(band.isEnabled ? Color.black : Color.gray)
-                        .frame(width: 28, height: 15)
-                        .background(band.isEnabled ? bandColors[index] : Color.black.opacity(0.4))
-                        .cornerRadius(2)
-                }
-                .buttonStyle(PlainButtonStyle())
-            }
-
-            // Filter Type Selector
-            Picker("", selection: Binding(
-                get: { band.type },
-                set: { newType in appState.setBusEQBand(bus: bus, bandIndex: index, type: newType) }
-            )) {
-                ForEach(FilterType.allCases) { type in
-                    Text(L10n.text(type.rawValue)).tag(type)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(MenuPickerStyle())
-            .frame(width: 112)
-
-            // Frequency Knob (Logarithmic!)
-            RotaryKnobView(
-                title: "FREQ",
-                value: Binding(
-                    get: { band.freqHz },
-                    set: { appState.setBusEQBand(bus: bus, bandIndex: index, freqHz: $0) }
-                ),
-                range: 20.0...20000.0,
-                defaultValue: defaultFreqForBand(index),
-                unit: "Hz",
-                isLogarithmic: true
-            )
-
-            // Gain Knob
-            RotaryKnobView(
-                title: "GAIN",
-                value: Binding(
-                    get: { band.gainDB },
-                    set: { appState.setBusEQBand(bus: bus, bandIndex: index, gainDB: $0) }
-                ),
-                range: -15.0...15.0,
-                defaultValue: 0.0,
-                unit: "dB",
-                isDB: true
-            )
-
-            // Q Factor Knob (Fully visible and accessible!)
-            RotaryKnobView(
-                title: "Q",
-                value: Binding(
-                    get: { band.q },
-                    set: { appState.setBusEQBand(bus: bus, bandIndex: index, q: $0) }
-                ),
-                range: 0.1...10.0,
-                defaultValue: (index == 0 || index == 5) ? 0.707 : 1.0,
-                unit: ""
-            )
-        }
-        .padding(8)
-        .frame(width: 120, height: 260)
-        .background(isSelected ? VMTheme.panelBackground.opacity(0.9) : VMTheme.panelBackground.opacity(0.4))
-        .cornerRadius(4)
-        .overlay(
-            RoundedRectangle(cornerRadius: 4)
-                .stroke(isSelected ? bandColors[index] : VMTheme.panelBorder, lineWidth: isSelected ? 1.5 : 0.8)
-        )
-        .onTapGesture {
-            selectedBandIndex = index
-        }
-    }
-
-    private func defaultFreqForBand(_ idx: Int) -> Float {
-        switch idx {
-        case 0: return 80.0
-        case 1: return 250.0
-        case 2: return 800.0
-        case 3: return 2500.0
-        case 4: return 7500.0
-        default: return 12000.0
-        }
-    }
-
-    // Logarithmic Coordinate conversions (20 Hz - 20 kHz)
-    private func freqToX(_ freq: Float, width: CGFloat) -> CGFloat {
-        let minF: Float = 20.0
-        let maxF: Float = 20000.0
-        let logMin = log10f(minF)
-        let logMax = log10f(maxF)
-        let clamped = max(minF, min(maxF, freq))
-        let norm = (log10f(clamped) - logMin) / (logMax - logMin)
-        return CGFloat(norm) * width
-    }
-
-    private func xToFreq(_ x: CGFloat, width: CGFloat) -> Float {
-        let minF: Float = 20.0
-        let maxF: Float = 20000.0
-        let logMin = log10f(minF)
-        let logMax = log10f(maxF)
-        let norm = max(0.0, min(1.0, Float(x / width)))
-        let logF = logMin + norm * (logMax - logMin)
-        let rawVal = powf(10.0, logF)
-        if rawVal < 100 {
-            return round(rawVal * 10.0) / 10.0
-        } else if rawVal < 1000 {
-            return round(rawVal)
-        } else {
-            return round(rawVal / 10.0) * 10.0
-        }
-    }
-
-    private func dbToY(_ db: Float, height: CGFloat) -> CGFloat {
-        let minDB: Float = -18.0
-        let maxDB: Float = 18.0
-        let clamped = max(minDB, min(maxDB, db))
-        let norm = (clamped - minDB) / (maxDB - minDB)
-        return CGFloat(1.0 - norm) * height
-    }
-
-    private func yToDB(_ y: CGFloat, height: CGFloat) -> Float {
-        let minDB: Float = -18.0
-        let maxDB: Float = 18.0
-        let norm = Float(1.0 - (y / height))
-        let db = minDB + norm * (maxDB - minDB)
-        return round(max(minDB, min(maxDB, db)) * 10.0) / 10.0
     }
 }

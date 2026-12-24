@@ -7,6 +7,7 @@ import AppKit
 ///   --show eq|limiter|inserts|picker|apps|order|settings:<page>|guide|macros|routing|diagnostics
 ///   --demo                        sample levels and names instead of silence
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
+///   --check-eq                    drags, adds, deletes and undoes EQ points with real events, then quits
 ///   --snapshot file.png           writes the window (no screen-recording permission) and quits
 @MainActor enum UIPreview {
     static let isActive = ProcessInfo.processInfo.arguments.contains("--ui-preview")
@@ -25,6 +26,7 @@ import AppKit
             else { show(name) }
         }
         if ProcessInfo.processInfo.arguments.contains("--check-dialogs") { Task { await checkDialogs(window) }; return }
+        if ProcessInfo.processInfo.arguments.contains("--check-eq") { Task { await checkEQ(window) }; return }
         guard let path = value("--snapshot") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             write(target, to: path)
@@ -34,7 +36,12 @@ import AppKit
     private static func show(_ name: String) {
         let parts = name.split(separator: ":").map(String.init), center = DialogCenter.shared
         switch parts[0] {
-        case "eq": center.show(.eq(.A1))
+        case "eq":
+            if ProcessInfo.processInfo.arguments.contains("--demo") { AppState.shared.setBusEQConfig(bus: .A1, config: sampleEQ) }
+            center.show(.eq(.A1))
+            if parts.count > 1, let layer = EQLayer(rawValue: parts[1]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if let graph = find(EQGraph.GraphView.self) { graph.editor.layer = layer; graph.editor.selection = 1 } }
+            }
         case "limiter": center.show(.limiter(.A1))
         case "inserts": center.show(.inserts(.bus(.A1)))
         case "picker": center.show(.inserts(.bus(.A1))); center.show(.pluginPicker(.bus(.A1), .pre))
@@ -47,6 +54,82 @@ import AppKit
             center.show(.settings)
         default: break
         }
+    }
+    private static var sampleEQ: MasterEQConfig {
+        var config = MasterEQConfig(isEnabled: true)
+        config.bands[0].type = .highPass; config.bands[0].freqHz = 35; config.bands[0].slope = 2
+        config.bands[1].gainDB = -3.5; config.bands[2].gainDB = 2; config.bands[3].gainDB = 4.5; config.bands[3].q = 1.6; config.bands[5].gainDB = 3
+        config.midBands = [EQBandConfig(id: 0, type: .peaking, freqHz: 180, gainDB: 3, q: 0.8), EQBandConfig(id: 1, type: .peaking, freqHz: 2800, gainDB: -4, q: 1.4)]
+        config.sideBands = [EQBandConfig(id: 0, type: .highPass, freqHz: 110, gainDB: 0, q: 0.707), EQBandConfig(id: 1, type: .highShelf, freqHz: 7000, gainDB: 5, q: 0.707)]
+        return config
+    }
+    private static func find<View: NSView>(_ type: View.Type) -> View? {
+        func search(_ view: NSView) -> View? {
+            if let match = view as? View { return match }
+            for child in view.subviews { if let match = search(child) { return match } }
+            return nil
+        }
+        for window in NSApp.windows { if let content = window.contentView, let match = search(content) { return match } }
+        return nil
+    }
+    private static func checkEQ(_ window: NSWindow) async {
+        let state = AppState.shared
+        func settle(_ milliseconds: UInt64 = 200) async { try? await Task.sleep(nanoseconds: milliseconds * 1_000_000) }
+        var failures = 0
+        func check(_ name: String, _ passed: Bool) { if !passed { failures += 1 }; print(passed ? "ok  " : "FAIL", name) }
+        state.setBusEQConfig(bus: .A1, config: MasterEQConfig(isEnabled: true))
+        window.makeKeyAndOrderFront(nil); show("eq"); await settle(500)
+        guard let graph = find(EQGraph.GraphView.self) else { print("FAIL no graph"); exit(1) }
+        func plot() -> EQPlot { EQPlot(size: graph.bounds.size, range: graph.range) }
+        func send(_ type: NSEvent.EventType, _ point: NSPoint, clicks: Int = 1, flags: NSEvent.ModifierFlags = []) {
+            if let event = NSEvent.mouseEvent(with: type, location: graph.convert(point, to: nil), modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) { window.sendEvent(event) }
+        }
+        func drag(_ from: NSPoint, _ to: NSPoint, flags: NSEvent.ModifierFlags = []) async {
+            send(.leftMouseDown, from, flags: flags)
+            for step in 1...12 { let t = CGFloat(step) / 12; send(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), flags: flags) }
+            send(.leftMouseUp, to, flags: flags); await settle()
+        }
+        func key(_ code: UInt16, _ text: String) { for type in [NSEvent.EventType.keyDown, .keyUp] { if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) { window.sendEvent(event) } } }
+        func saved() -> MasterEQConfig { state.buses[.A1]!.eqConfig }
+        func position(_ index: Int) -> NSPoint { let band = graph.editor.bands[index]; return NSPoint(x: plot().x(band.freqHz), y: plot().y(band.handleDB)) }
+
+        await drag(position(2), NSPoint(x: plot().x(1000), y: -400))
+        check("dragging far above the graph stops at its upper edge (\(saved().bands[2].gainDB) dB)", saved().bands[2].gainDB == graph.range && plot().rect.insetBy(dx: -1, dy: -1).contains(position(2)))
+        check("frequency follows the mouse (\(saved().bands[2].freqHz) Hz)", abs(saved().bands[2].freqHz - 1000) < 15)
+        await drag(position(2), NSPoint(x: 5000, y: 5000))
+        check("dragging out at the lower right stays inside", saved().bands[2].gainDB == -graph.range && saved().bands[2].freqHz == 20000 && plot().rect.insetBy(dx: -1, dy: -1).contains(position(2)))
+        graph.editor.undo(); graph.editor.undo(); await settle()
+        check("two undos restore the start", saved() == MasterEQConfig(isEnabled: true))
+        graph.editor.redo(); await settle()
+        check("redo", saved().bands[2].gainDB == graph.range)
+        let grip = position(1)
+        await drag(NSPoint(x: grip.x + 5, y: grip.y - 4), NSPoint(x: grip.x + 5, y: grip.y - 4.5))
+        check("grabbing a point beside its centre does not move it", saved().bands[1].freqHz == 250 && saved().bands[1].gainDB == 0)
+        await drag(position(1), NSPoint(x: position(1).x, y: position(1).y - 60), flags: .option)
+        check("Option-drag changes Q only (Q \(saved().bands[1].q))", saved().bands[1].q > 2 && saved().bands[1].freqHz == 250 && saved().bands[1].gainDB == 0)
+        let empty = NSPoint(x: plot().x(60), y: plot().y(6))
+        send(.leftMouseDown, empty); send(.leftMouseUp, empty); send(.leftMouseDown, empty, clicks: 2); send(.leftMouseUp, empty, clicks: 2); await settle()
+        check("double-click adds a point", saved().bands.count == 7 && abs(saved().bands[6].gainDB - 6) < 0.2)
+        key(51, "\u{7f}"); await settle()
+        check("Delete removes it", saved().bands.count == 6)
+        let stereo = saved().bands
+        graph.editor.layer = .mid; await settle()
+        await drag(position(3), NSPoint(x: position(3).x, y: plot().y(-6)))
+        graph.editor.layer = .side; await settle()
+        await drag(position(4), NSPoint(x: position(4).x, y: plot().y(6)))
+        check("mid and side are edited separately", saved().bands == stereo && abs((saved().midBands?[3].gainDB ?? 0) + 6) < 0.2 && abs((saved().sideBands?[4].gainDB ?? 0) - 6) < 0.2 && saved().midBands?[4].gainDB == 0)
+        // Speed: preview and redraw for one mouse move.
+        graph.editor.layer = .stereo; await settle()
+        send(.leftMouseDown, position(0)); let origin = position(0)
+        let start = ProcessInfo.processInfo.systemUptime
+        for step in 0..<200 { send(.leftMouseDragged, NSPoint(x: origin.x + CGFloat(step), y: origin.y + 40 * sin(CGFloat(step) / 9))); graph.display(); RunLoop.main.run(until: Date()) }
+        let each = (ProcessInfo.processInfo.systemUptime - start) / 200 * 1000
+        send(.leftMouseUp, origin)
+        check(String(format: "one drag step takes %.2f ms", each), each < 8)
+        let snapshot = state.buses[.A1]!
+        DialogCenter.shared.close(); await settle()
+        check("closing keeps the result", state.buses[.A1]! == snapshot)
+        exit(failures == 0 ? 0 : 1)
     }
     /// Real mouse and key events through the window, because closing depends on AppKit hit
     /// testing between the dialog, the backdrop and the mixer controls underneath.
@@ -87,7 +170,10 @@ import AppKit
         check("mixer behind the dialogs unchanged", state.strips[.hardware1]?.gainDB == gain?.gainDB && state.strips[.hardware1]?.routing.a1 == gain?.routing.a1)
         exit(failures == 0 ? 0 : 1)
     }
+    private static var noise = (0..<960).map { _ in Float(0) }, brown: Float = 0
     private static func demo() {
+        for i in 0..<480 { let white = Float.random(in: -0.4...0.4); brown = brown * 0.97 + white * 0.12; noise[i * 2] = brown + white * 0.05; noise[i * 2 + 1] = brown * 0.8 - white * 0.05 }
+        AppState.shared.spectrumCapture.write(bus: .A1, buffer: noise, frames: 480, sampleRate: 48000)
         let state = AppState.shared
         func level(_ rms: Float) -> MeterLevel {
             var value = MeterLevel()

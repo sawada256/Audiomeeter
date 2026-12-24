@@ -771,21 +771,9 @@ public final class AppState: ObservableObject {
     func previewBusEQConfig(bus: BusID, config: MasterEQConfig) {
         engine.updateBusSettings(bus: bus) { $0.eqConfig = config }
     }
-
-    public func setBusEQBand(bus: BusID, bandIndex: Int, type: FilterType? = nil, freqHz: Float? = nil, gainDB: Float? = nil, q: Float? = nil, isEnabled: Bool? = nil) {
-        guard var b = buses[bus], bandIndex >= 0, bandIndex < b.eqConfig.bands.count else { return }
-        if let t = type { b.eqConfig.bands[bandIndex].type = t }
-        if let f = freqHz { b.eqConfig.bands[bandIndex].freqHz = f }
-        if let g = gainDB { b.eqConfig.bands[bandIndex].gainDB = g }
-        if let qVal = q { b.eqConfig.bands[bandIndex].q = qVal }
-        if let en = isEnabled { b.eqConfig.bands[bandIndex].isEnabled = en }
-        buses[bus] = b
-        engine.updateBusSettings(bus: bus) { $0.eqConfig = b.eqConfig }
-        saveSettings()
-    }
-
-    public func resetBusEQ(bus: BusID) {
-        setBusEQConfig(bus: bus, config: MasterEQConfig(isEnabled: buses[bus]?.isEQEnabled ?? false))
+    /// Also overrides ON/OFF in the engine only (audition, compare); `buses` keeps the setting.
+    func previewBusEQ(bus: BusID, config: MasterEQConfig, enabled: Bool) {
+        engine.updateBusSettings(bus: bus) { $0.eqConfig = config; $0.isEQEnabled = enabled }
     }
 
     private func reportDeviceErrors() {
