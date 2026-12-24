@@ -925,12 +925,15 @@ public final class AudiomeeterEngine {
     }
 
     /// Mute gain last applied per graph node (render callback only).
-    private var muteGains = [Float](repeating: 1, count: MixerTopology.nodes)
+    /// Negative until a node has rendered once: its first block takes the state as it is.
+    private var muteGains = [Float](repeating: -1, count: MixerTopology.nodes)
     /// Mute stays authoritative over post-fader plugin tails, but the block in which
     /// it changes is faded. Zeroing that block outright threw away the fader's own
     /// ramp and cut the signal from full level to silence in one sample (a click).
     @inline(__always) private func applyMute(_ muted: Bool, node: Int, buffer: UnsafeMutablePointer<Float>, frames: Int) {
-        let current = muteGains[node], target: Float = muted ? 0 : 1
+        let target: Float = muted ? 0 : 1
+        if muteGains[node] < 0 { muteGains[node] = target }
+        let current = muteGains[node]
         if current == target {
             if muted { memset(buffer, 0, frames * 8) }
             return

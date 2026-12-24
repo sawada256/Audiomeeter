@@ -101,7 +101,22 @@ import Foundation
         }
     }
 
+    /// A node that is muted before it ever renders must not leak a faded first block.
+    static func mutedFromTheStartIsSilent() throws {
+        for busMute in [false, true] {
+            let engine = try engine(), strip = StripID.virtualVAIO
+            engine.updateStripSettings(strip: strip) { $0.routing = RoutingMatrix(a1: true); $0.isMuted = !busMute }
+            engine.updateBusSettings(bus: .A1) { $0.isMuted = busMute }
+            var output = [Float]()
+            // Fill the input ring first, so that the very first cycle already has signal.
+            for _ in 0..<4 { engine.feedOffline(strip, constant(0.5)) }
+            for _ in 0..<8 { engine.feedOffline(strip, constant(0.5)); output += left(engine.renderOffline()[.A1]!) }
+            precondition(output.allSatisfy { $0 == 0 }, "muted from the start (bus \(busMute)) leaked \(output.map { abs($0) }.max()!)")
+        }
+    }
+
     static func main() throws {
+        try mutedFromTheStartIsSilent()
         try nonFiniteInputDoesNotStick()
         try muteDoesNotClick()
         try partSendsAreDelayCompensated()
