@@ -85,11 +85,25 @@ private struct TopBar: View {
                         .foregroundStyle(VMTheme.textPrimary)
                 }
             }.buttonStyle(.plain).help(L10n.text("サンプルレートとバッファ。クリックで設定を開きます"))
+            lowLatencySwitch
             menu
         }
         .padding(.horizontal, 12).frame(height: 40)
         .background(VMTheme.panelBackgroundDark)
         .overlay(Rectangle().frame(height: 1).foregroundStyle(VMTheme.panelBorder), alignment: .bottom)
+    }
+
+    private var lowLatencySwitch: some View {
+        let on = appState.lowLatencyEnabled
+        return Button { appState.setLowLatency(!on) } label: {
+            HStack(spacing: 4) { Image(systemName: "bolt.fill").font(.system(size: 9)); Text(L10n.text("低遅延")) }
+                .font(VMTheme.fontDigit).lineLimit(1).fixedSize().padding(.horizontal, 7).frame(height: 22)
+                .foregroundStyle(on ? VMTheme.onText : VMTheme.textSecondary)
+                .background(on ? VMTheme.on : VMTheme.grooveDark, in: VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain).disabled(appState.isStartingAudio || appState.recorderPlayer.isRecording)
+        .accessibilityLabel(L10n.text("低遅延モード")).accessibilityAddTraits(on ? .isSelected : [])
+        .help(L10n.text("低遅延モード。切り替え時に音が一瞬途切れます。バッファは設定の「オーディオ」で選べます"))
     }
 
     private func badge<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {

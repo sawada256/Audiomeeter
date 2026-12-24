@@ -224,8 +224,9 @@ struct LimiterSettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 SettingsRow(title: "Lookahead") {
                     VMPicker("Lookahead", selection: Binding(get: { settings.limiterLookaheadMS ?? 0 }, set: { appState.setLimiterLookahead(bus: bus, milliseconds: $0) }),
-                             options: [(0.0, "Off · 0 ms")] + [1.0, 3, 5, 10, 20].map { ($0, "\(Int($0)) ms") }, width: 130)
+                             options: [(0.0, "Off · 0 ms")] + [1.0, 3, 5, 10, 20].map { ($0, "\(Int($0)) ms") }, width: 130).disabled(appState.lowLatencyEnabled)
                 }
+                if appState.lowLatencyEnabled { SettingsNote(L10n.text("低遅延モード中は先読みを使いません。")) }
                 row("Threshold", threshold, -36...0, Double(Self.defaultThreshold)) { appState.setLimiterValues(bus: bus, threshold: $0, ceiling: ceiling) }
                 row("Ceiling", ceiling, -24...0, 0) { appState.setLimiterValues(bus: bus, threshold: threshold, ceiling: $0) }
                 SettingsNote(L10n.text("先読みOFFはソフトニー波形制限。ONは左右連動のピーク検出と50 msリリースで音量を制御します。指定時間の遅延が加わります。True Peak制限ではありません。"))

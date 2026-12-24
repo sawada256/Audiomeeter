@@ -113,6 +113,10 @@ public final class AppState: ObservableObject {
     @Published public var meterRefreshRate: Double = 30
     @Published public var preferredBuffer: UInt32?
     @Published public var preferredRate: Double?
+    @Published var lowLatencyEnabled = false
+    /// Buffer of every device while the mode is on; the normal A1 buffer is kept apart.
+    @Published var lowLatencyFrames: UInt32 = 64
+    var latencyActivity: NSObjectProtocol?
     public var pluginHostingAvailable: Bool { PluginRuntime.shared.available }
     private var saveWork: DispatchWorkItem?
     let isUIPreview = ProcessInfo.processInfo.arguments.contains("--ui-preview") || Bundle.main.bundleIdentifier == "local.audiomeeter.uipreview"
@@ -938,6 +942,8 @@ public final class AppState: ObservableObject {
         var hardwareInputCount: Int?
         var physicalBusCount: Int?
         var virtualChannelCount: Int?
+        var lowLatency: Bool?
+        var lowLatencyFrames: UInt32?
         var previousSystemOutputUID: String?
         var macroButtons: [MacroButton]?
         var scenes: [MixerScene]?
@@ -975,6 +981,7 @@ public final class AppState: ObservableObject {
         savedConfig.defaultBypassMode = defaultBypassMode; savedConfig.chainBypassMode = chainBypassMode; savedConfig.automaticPluginRestart = automaticPluginRestart
         savedConfig.hardwareInputCount = hardwareInputCount; savedConfig.physicalBusCount = physicalBusCount
         savedConfig.virtualChannelCount = virtualChannelCount
+        savedConfig.lowLatency = lowLatencyEnabled; savedConfig.lowLatencyFrames = lowLatencyFrames
         savedConfig.macroButtons = macroButtons; savedConfig.scenes = scenes
         savedConfig.previousSystemOutputUID = previousSystemOutputUID
         if let data = try? JSONEncoder().encode(savedConfig) {
@@ -1012,6 +1019,9 @@ public final class AppState: ObservableObject {
         engine.sidechainAlignmentEnabled = sidechainAlignmentEnabled
         preferredBuffer = config.buffer
         preferredRate = config.rate
+        lowLatencyFrames = Self.lowLatencySizes.contains(config.lowLatencyFrames ?? 64) ? config.lowLatencyFrames ?? 64 : 64
+        lowLatencyEnabled = config.lowLatency ?? false
+        if !isUIPreview { configureLowLatency() }
         meterRefreshRate = [15.0, 30.0, 60.0].contains(config.meterRate ?? 30) ? (config.meterRate ?? 30) : 30
         savedAppTrims = config.appTrims ?? [:]
         for (key, slots) in config.inserts ?? [:] {
@@ -1037,13 +1047,14 @@ public final class AppState: ObservableObject {
 
 @MainActor
 extension AppState {
-    public func applyAudioSettings(rate: Double, frames: UInt32, meters: Double) {
+    /// `frames` nil keeps the normal buffer (it is not in use while the low-latency mode is on).
+    public func applyAudioSettings(rate: Double, frames: UInt32?, meters: Double) {
         guard !isStartingAudio else { return }
         guard !recorderPlayer.isRecording else { audioError = L10n.text("録音中はオーディオ設定を変更できません。"); return }
         do {
-            try engine.configureClock(rate: rate, frames: frames)
+            try engine.configureClock(rate: rate, frames: frames ?? engine.bufferSize)
             preferredRate = rate
-            preferredBuffer = frames
+            if let frames { preferredBuffer = frames }
             engineSampleRate = engine.engineSampleRate
             engineBufferSize = engine.bufferSize
             meterRefreshRate = meters

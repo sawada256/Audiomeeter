@@ -211,21 +211,22 @@ private struct AudioPage: View {
     @ObservedObject var appState: AppState
     @State private var rate: Double = 48000
     @State private var buffer: UInt32 = 256
-    private var changed: Bool { rate != appState.engineSampleRate || buffer != appState.engineBufferSize }
+    private var changed: Bool { rate != appState.engineSampleRate || !appState.lowLatencyEnabled && buffer != appState.engineBufferSize }
     var body: some View {
         SettingsPageBody {
-            SettingsSection(title: L10n.text("マスタークロック（A1）"), note: L10n.text("設定はA1のデバイスへ適用されます。対応値はデバイスにより異なり、適用中は音声が一時停止します。表示の時間にはデバイス・クロック補正・プラグインの遅延は含まれません。")) {
+            LowLatencySection(appState: appState)
+            SettingsSection(title: L10n.text("マスタークロック（A1）"), note: L10n.text("設定はA1のデバイスへ適用されます。対応値はデバイスにより異なり、適用中は音声が一時停止します。低遅延モード中は、上で選んだバッファを使います。")) {
                 SettingsRow(title: L10n.text("デバイス")) { Text(L10n.text(appState.masterA1DeviceName)).font(VMTheme.fontBody).lineLimit(1) }
                 SettingsRow(title: L10n.text("サンプルレート")) {
                     VMPicker(L10n.text("サンプルレート"), selection: $rate, options: [44100.0, 48000, 88200, 96000, 176400, 192000].map { ($0, "\(Int($0)) Hz") }, width: 170, placeholder: "\(Int(rate)) Hz")
                 }
                 SettingsRow(title: L10n.text("バッファサイズ")) {
-                    VMPicker(L10n.text("バッファサイズ"), selection: $buffer, options: [UInt32(16), 32, 64, 128, 256, 512, 1024, 2048, 4096].map { ($0, "\($0) samples") }, width: 170, placeholder: "\(buffer) samples")
+                    VMPicker(L10n.text("バッファサイズ"), selection: $buffer, options: [UInt32(16), 32, 64, 128, 256, 512, 1024, 2048, 4096].map { ($0, "\($0) samples") }, width: 170, placeholder: "\(buffer) samples").disabled(appState.lowLatencyEnabled)
                 }
                 HStack(spacing: 10) {
                     Text(L10n.text("1ブロック: {0} ms", [String(format: "%.2f", Double(buffer) / max(1, rate) * 1000)])).font(VMTheme.font(11, .medium, digits: true)).foregroundStyle(VMTheme.textSecondary)
                     Spacer()
-                    Button(L10n.text("適用")) { appState.applyAudioSettings(rate: rate, frames: buffer, meters: appState.meterRefreshRate) }.buttonStyle(.vmPrimary)
+                    Button(L10n.text("適用")) { appState.applyAudioSettings(rate: rate, frames: appState.lowLatencyEnabled ? appState.preferredBuffer : buffer, meters: appState.meterRefreshRate) }.buttonStyle(.vmPrimary)
                         .disabled(!changed || appState.recorderPlayer.isRecording || appState.isStartingAudio)
                 }
             }
@@ -374,7 +375,7 @@ private struct LatencyPage: View {
         SettingsPageBody {
             SettingsSection(title: L10n.text("自動補正")) {
                 SettingsToggle(L10n.text("同じバスに混ぜる入力のプラグイン遅延を自動補正"), isOn: Binding(get: { appState.latencyCompensationEnabled }, set: appState.setLatencyCompensation))
-                SettingsToggle(L10n.text("出力バス同士のプラグイン遅延を揃える"), note: L10n.text("ON: 全出力バスを最も遅い経路に揃えます。OFF: 無関係なバスのプラグインによる追加ディレイを止めます。同じバスに混ぜる入力の補正とサイドチェイン同期は、それぞれの設定に従います。"),
+                SettingsToggle(L10n.text("出力バス同士のプラグイン遅延を揃える"), note: L10n.text("ON: 全出力バスを最も遅い経路に揃えます。OFF: 無関係なバスのプラグインによる追加ディレイを止めます。同じバスに混ぜる入力の補正とサイドチェイン同期は、それぞれの設定に従います。低遅延モード中は常にOFFとして動きます。"),
                                isOn: Binding(get: { appState.outputBusAlignmentEnabled }, set: appState.setOutputBusAlignment))
                 SettingsToggle(L10n.text("サイドチェインと本線の時刻を揃える"), note: L10n.text("ON: 遅い経路に合わせて本線またはサイドチェインにディレイを追加。OFF: 本線には同期用ディレイを追加しません。循環接続は1ブロック前の信号を使い、同期の対象外になります。"),
                                isOn: Binding(get: { appState.sidechainAlignmentEnabled }, set: appState.setSidechainAlignment))
@@ -409,7 +410,7 @@ private struct PluginsPage: View {
                 }
             }
             SettingsSection(title: L10n.text("安定性")) {
-                SettingsToggle(L10n.text("停止・遅延したプラグインを自動で再起動（1分に3回まで）"), isOn: Binding(get: { appState.automaticPluginRestart }, set: appState.setAutomaticPluginRestart))
+                SettingsToggle(L10n.text("停止・遅延したプラグインを自動で再起動（続けて3回まで）"), isOn: Binding(get: { appState.automaticPluginRestart }, set: appState.setAutomaticPluginRestart))
             }
         }
     }

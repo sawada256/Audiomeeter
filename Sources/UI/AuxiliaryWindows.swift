@@ -164,7 +164,7 @@ struct DiagnosticsView: View {
                         Text(plugin.status).foregroundStyle(VMTheme.warning).lineLimit(1)
                     }.font(VMTheme.font(11, .medium, digits: true))
                 }
-                Text(L10n.text("経路の遅延はプラグイン・プロセス通信・同期ディレイの合計です。機器と独立クロック間のリング（各3ブロック程度）は含みません。直結＝A1と同じ機器で、リングとクロック補正を通りません。"))
+                Text(L10n.text("経路の遅延はプラグイン・プロセス通信・同期ディレイの合計です。デバイス側は、機器の申告値・バッファ・クロック間の受け渡しの推定値です（橙色は途切れのため自動で広げた経路）。直結＝A1と同じ機器で、受け渡しとクロック補正を通りません。"))
                     .font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
                 Button(L10n.text("最大値をリセット")) { report = state.diagnostics(resetPeak: true) }
             }.padding(16)
@@ -192,7 +192,7 @@ struct DiagnosticsView: View {
             HStack {
                 Text("").frame(width: 50)
                 Text(L10n.text("方式")).frame(width: 110, alignment: .leading)
-                Text(L10n.text("リング")).frame(width: 60, alignment: .trailing)
+                Text(L10n.text("デバイス側")).frame(width: 80, alignment: .trailing)
                 Text("ppm").frame(width: 70, alignment: .trailing)
                 Text(L10n.text("不足")).frame(width: 60, alignment: .trailing)
                 Text(L10n.text("溢れ")).frame(width: 60, alignment: .trailing)
@@ -202,7 +202,8 @@ struct DiagnosticsView: View {
                 HStack {
                     Text(path.name).frame(width: 50, alignment: .leading)
                     Text(modeName(path.mode)).frame(width: 110, alignment: .leading)
-                    Text(path.mode == .ring ? String(format: "%.0f %%", path.fill * 100) : "—").frame(width: 60, alignment: .trailing)
+                    Text(path.outside.map { String(format: "%.1f ms", $0.total / max(1, report.sampleRate) * 1000) } ?? "—").frame(width: 80, alignment: .trailing)
+                        .foregroundStyle(path.outside?.raised == true ? VMTheme.warning : VMTheme.textPrimary)
                     Text(path.mode == .ring ? String(format: "%+.0f", path.correctionPPM) : "—").frame(width: 70, alignment: .trailing)
                     Text("\(path.underruns)").frame(width: 60, alignment: .trailing).foregroundStyle(path.underruns > 0 ? VMTheme.warning : VMTheme.textPrimary)
                     Text("\(path.overflows)").frame(width: 60, alignment: .trailing).foregroundStyle(path.overflows > 0 ? VMTheme.warning : VMTheme.textPrimary)

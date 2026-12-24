@@ -23,6 +23,7 @@ import AppKit
         if ProcessInfo.processInfo.arguments.contains("--demo") { Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in MainActor.assumeIsolated { demo() } } }
         if let layout = value("--layout")?.split(separator: ",").compactMap({ Int($0) }), layout.count == 3 { AppState.shared.setLayout(hardwareInputs: layout[0], physicalBuses: layout[1], virtualChannels: layout[2]) }
         var target = window
+        if ProcessInfo.processInfo.arguments.contains("--low-latency") { AppState.shared.setLowLatency(true) }
         if let name = value("--show") {
             if let kind = AuxiliaryWindows.Kind(rawValue: name) { AuxiliaryWindows.show(kind); target = NSApp.windows.last { $0 !== window && $0.isVisible } ?? window }
             else { show(name) }
