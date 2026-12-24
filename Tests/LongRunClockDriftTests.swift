@@ -1,65 +1,82 @@
-// Run: ./Tests/run_audio_tests.sh
+// Run: ./Tests/run_audio_tests.sh drift
 import Foundation
 
+/// Two free-running callbacks, a device and the engine, on the real ring and the real clock
+/// control. Checks what the listener gets: no gaps, no pitch bends, and a short, constant delay.
 @main
 struct LongRunClockDriftTests {
+    struct Generator { // Deterministic jitter.
+        var state: UInt64 = 0x9E3779B97F4A7C15
+        mutating func next() -> Double { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return Double(state >> 11) / Double(1 << 53) }
+    }
+    struct Result { var underruns: UInt64, overflows: UInt64, swing: Double, delay: Double, spread: Double, reserve: Double }
+
+    /// `stall`: one late device callback at half time, in seconds.
+    static func run(output: Bool, engine: Int, device: Int, deviceRate: Double = 48000, ppm: Double, jitter: Double = 50e-6, seconds: Double = 600, lowLatency: Bool, stall: Double = 0) -> Result {
+        let rate = 48000.0
+        let deviceInRing = Double(device) * rate / deviceRate
+        let ring = StereoRingBuffer(capacityFrames: 16384)
+        ring.configurePlayback(.between(Double(engine), deviceInRing, rate: rate, lowLatency: lowLatency))
+        let resampler = output ? AdaptiveResampler(sourceRate: rate, targetRate: deviceRate) : AdaptiveResampler(sourceRate: deviceRate, targetRate: rate)
+        let samples = UnsafeMutablePointer<Float>.allocate(capacity: 20000); samples.initialize(repeating: 0, count: 20000)
+        defer { samples.deallocate() }
+        let devicePeriod = Double(device) / (deviceRate * (1 + ppm * 1e-6)), enginePeriod = Double(engine) / rate
+        var random = Generator()
+        var deviceTime = 0.0013, engineTime = 0.0, deviceCount = 0.0, engineCount = 0.0, stalled = false
+        var lowest = Double.infinity, highest = -Double.infinity
+        var delaySum = 0.0, delayCount = 0.0, delayLow = Double.infinity, delayHigh = -Double.infinity
+        while min(deviceTime, engineTime) < seconds {
+            let deviceTurn = deviceTime <= engineTime, now = min(deviceTime, engineTime)
+            if deviceTurn {
+                resampler.updateDrift(error: ring.playbackError(at: now), ringRate: rate, seconds: Double(device) / deviceRate)
+                if output { ring.readForPlayback(into: samples, frameCount: resampler.inputFrameCount(forTargetFrames: device), at: now) }
+                else { ring.write(from: samples, frameCount: resampler.outputFrameCount(forSourceFrames: device), at: now) }
+                deviceCount += 1
+                deviceTime = 0.0013 + deviceCount * devicePeriod + random.next() * jitter
+                if stall > 0, !stalled, now > seconds / 2 { stalled = true; deviceTime += stall }
+                if now > 60 { lowest = min(lowest, resampler.correctionPPM); highest = max(highest, resampler.correctionPPM) }
+            } else {
+                if output { ring.write(from: samples, frameCount: engine, at: now) }
+                else { ring.readForPlayback(into: samples, frameCount: engine, at: now) }
+                engineCount += 1
+                engineTime = engineCount * enginePeriod + random.next() * jitter
+            }
+            if now > 60 {
+                let delay = ring.playbackError(at: now) + ring.reserveFrames
+                delaySum += delay; delayCount += 1; delayLow = min(delayLow, delay); delayHigh = max(delayHigh, delay)
+            }
+        }
+        return Result(underruns: ring.underruns, overflows: ring.overflows, swing: highest - lowest, delay: delaySum / max(1, delayCount), spread: delayHigh - delayLow, reserve: ring.reserveFrames)
+    }
+
     static func main() {
-        runInputClockSimulation(relativeClockRate: 1.0001, hours: 3)
-        runInputClockSimulation(relativeClockRate: 0.9999, hours: 3)
-        for rate in [1.0001, 0.9999] {
+        for lowLatency in [false, true] {
             for output in [false, true] {
-                for block in [32, 256, 512, 4096] {
-                    let fill = min(output ? Float(0.65) : Float(0.45), Float(block * 3) / 16384)
-                    runInputClockSimulation(relativeClockRate: rate, hours: block == 32 || block == 4096 ? 1 : 3, block: block, targetFill: fill, output: output)
+                for (engine, device, deviceRate) in [(32, 32, 48000.0), (64, 64, 48000), (64, 512, 48000), (512, 64, 48000), (256, 256, 48000), (128, 1024, 48000), (256, 512, 44100), (128, 128, 96000), (4096, 4096, 48000)] {
+                    for ppm in [-100.0, 1, 100] {
+                        let result = run(output: output, engine: engine, device: device, deviceRate: deviceRate, ppm: ppm, seconds: ppm == 1 ? 1200 : 400, lowLatency: lowLatency)
+                        let label = "\(lowLatency ? "low" : "standard") \(output ? "output" : "input") engine \(engine) device \(device)@\(Int(deviceRate)) \(ppm) ppm"
+                        if ppm == 1 { print("\(label): reserve \(Int(result.reserve)), swing \(String(format: "%.1f", result.swing)) ppm") }
+                        precondition(result.underruns == 0 && result.overflows == 0, "\(label): \(result.underruns) underruns, \(result.overflows) overflows")
+                        // The block-quantised control bent the pitch by 1000 to 4400 ppm.
+                        precondition(result.swing < 40, "\(label): correction moves by \(result.swing) ppm")
+                        precondition(abs(result.delay - result.reserve) < 3, "\(label): held back \(result.delay) frames instead of \(result.reserve)")
+                    }
                 }
             }
         }
-        print("Long-run clock drift tests passed (legacy and 32/256/512/4096-frame low-latency targets)")
-    }
-
-    private static func runInputClockSimulation(relativeClockRate: Double, hours: Double, block: Int = 256, targetFill: Float = 0.5, output: Bool = false) {
-        let sampleRate = 48_000.0
-        let ring = StereoRingBuffer(capacityFrames: 16_384)
-        let resampler = AdaptiveResampler(sourceRate: sampleRate, targetRate: sampleRate, targetFill: targetFill)
-        let sourceCapacity = Int(ceil(Double(block) * 1.005)) + 8
-        let source = UnsafeMutablePointer<Float>.allocate(capacity: sourceCapacity * 2)
-        let samples = UnsafeMutablePointer<Float>.allocate(capacity: (block + 32) * 2)
-        defer { source.deallocate(); samples.deallocate() }
-        source.initialize(repeating: 0.25, count: sourceCapacity * 2)
-
-        let producerPeriod = Double(block) / (sampleRate * relativeClockRate)
-        let consumerPeriod = Double(block) / sampleRate
-        let endTime = hours * 3_600
-        var producerTime = 0.0
-        var consumerTime = 0.0
-        var primed = false
-        var postPrimeUnderflows = 0
-        var overflows = 0
-        var producerCallbacks = 0
-
-        while min(producerTime, consumerTime) < endTime {
-            if producerTime <= consumerTime {
-                if !output { resampler.updateDrift(currentFillRatio: ring.fillRatio()) }
-                let frames = output ? block : resampler.outputFrameCount(forSourceFrames: block)
-                let written = ring.write(from: source, frameCount: frames)
-                if written != frames { overflows += 1 }
-                producerCallbacks += 1
-                // Deterministic scheduling jitter without changing average rate.
-                let jitter = producerCallbacks % 2 == 0 ? 0.000_002 : -0.000_002
-                producerTime += producerPeriod + jitter
-            } else {
-                if output { resampler.updateDrift(currentFillRatio: ring.fillRatio()) }
-                let needed = output ? resampler.inputFrameCount(forTargetFrames: block) : block
-                let read = ring.readForPlayback(into: samples, frameCount: needed)
-                if read > 0 { primed = true }
-                if primed && read == 0 { postPrimeUnderflows += 1 }
-                consumerTime += consumerPeriod
-            }
+        // More jitter than the short reserve covers: it grows until the gaps stop, within its limit.
+        for output in [false, true] {
+            let rough = run(output: output, engine: 64, device: 64, ppm: 30, jitter: 3e-3, seconds: 1200, lowLatency: true)
+            print("3 ms of jitter, low latency \(output ? "output" : "input"): \(rough.underruns) underruns, reserve 48 -> \(Int(rough.reserve)) frames")
+            precondition(rough.underruns > 0 && rough.underruns < 8 && rough.reserve > 48 && rough.reserve <= 480, "adaptive reserve: \(rough)")
         }
-
-        print("output=\(output) clock=\(relativeClockRate) block=\(block) fill=\(targetFill) underflows=\(postPrimeUnderflows) overflows=\(overflows)")
-        fflush(stdout)
-        precondition(postPrimeUnderflows == 0, "underflow at clock rate \(relativeClockRate), block \(block), fill \(targetFill)")
-        precondition(overflows == 0, "overflow at clock rate \(relativeClockRate), block \(block), fill \(targetFill)")
+        // A device that stood still for 200 ms must not leave 200 ms of delay behind.
+        for output in [false, true] {
+            let result = run(output: output, engine: 256, device: 256, ppm: 20, seconds: 400, lowLatency: true, stall: 0.2)
+            print("after a 200 ms stall, \(output ? "output" : "input"): delay \(Int(result.delay)) of \(Int(result.reserve)) frames, \(result.underruns) underruns")
+            precondition(result.underruns <= 2 && abs(result.delay - result.reserve) < 100, "stall: \(result)")
+        }
+        print("Clock drift tests passed (standard and low-latency reserves, 32 to 4096 frames, pitch swing, jitter, stall)")
     }
 }

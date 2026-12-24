@@ -20,8 +20,13 @@ public final class AudioInputIO {
     let deviceBufferSize: UInt32
     private let engineSampleRate: Double
     var correctionPPM: Double { resampler.correctionPPM }
+    /// Delay between the device's driver and the engine, in engine frames: the device
+    /// block that is being filled, the reserve, and the clock correction.
+    var latencyFrames: Double {
+        (Double(deviceBufferSize) + Double(resampler.latencySourceFrames)) * engineSampleRate / deviceSampleRate + ringBuffer.reserveFrames
+    }
 
-    public init(deviceID: AudioObjectID, engineRate: Double, ringBuffer: StereoRingBuffer, channelOffset: Int = 0, leftChannel: Int? = nil, rightChannel: Int? = nil, engineFrames: UInt32 = 256) {
+    public init(deviceID: AudioObjectID, engineRate: Double, ringBuffer: StereoRingBuffer, channelOffset: Int = 0, leftChannel: Int? = nil, rightChannel: Int? = nil, engineFrames: UInt32 = 256, lowLatency: Bool = false) {
         self.deviceID = deviceID
         self.channelOffset = channelOffset
         self.leftChannel = leftChannel; self.rightChannel = rightChannel
@@ -31,7 +36,8 @@ public final class AudioInputIO {
         self.deviceBufferSize = AudioDeviceManager.shared.getDeviceBufferSize(id: deviceID)
         let devRate = AudioDeviceManager.shared.getDeviceSampleRate(id: deviceID)
         self.deviceSampleRate = devRate > 0 ? devRate : engineRate
-        self.resampler = AdaptiveResampler(sourceRate: self.deviceSampleRate, targetRate: engineRate, targetFill: min(0.45, Float(max(Double(engineFrames), Double(deviceBufferSize) * engineRate / self.deviceSampleRate) * 3 / 16384)))
+        self.resampler = AdaptiveResampler(sourceRate: self.deviceSampleRate, targetRate: engineRate)
+        ringBuffer.configurePlayback(.between(Double(engineFrames), Double(deviceBufferSize) * engineRate / self.deviceSampleRate, rate: engineRate, lowLatency: lowLatency))
 
         self.tempInterleaved = UnsafeMutablePointer<Float>.allocate(capacity: tempCapacity * 2)
         self.tempInterleaved.initialize(repeating: 0.0, count: tempCapacity * 2)
@@ -89,7 +95,7 @@ public final class AudioInputIO {
 
         // Every independently clocked device needs drift compensation, even when
         // both advertise the same nominal sample rate.
-        resampler.updateDrift(currentFillRatio: ringBuffer.fillRatio())
+        resampler.updateDrift(error: ringBuffer.playbackError(), ringRate: engineSampleRate, seconds: Double(frameCount) / deviceSampleRate)
         let targetFrames = min(resampler.outputFrameCount(forSourceFrames: frameCount), tempCapacity)
         let written = resampler.resample(
             source: tempInterleaved,
@@ -97,7 +103,7 @@ public final class AudioInputIO {
             destination: scratchResampled,
             targetFrames: targetFrames
         )
-        ringBuffer.write(from: scratchResampled, frameCount: written)
+        ringBuffer.write(from: scratchResampled, frameCount: written, at: HostClock.now)
     }
 }
 
@@ -119,8 +125,13 @@ public final class AudioOutputIO {
     let deviceBufferSize: UInt32
     private let engineSampleRate: Double
     var correctionPPM: Double { resampler.correctionPPM }
+    /// Delay between the engine and the device's driver, in engine frames: the reserve, the
+    /// block waiting for the callback, the one being played, and the clock correction.
+    var latencyFrames: Double {
+        Double(deviceBufferSize) * 2 * engineSampleRate / deviceSampleRate + Double(resampler.latencySourceFrames) + ringBuffer.reserveFrames
+    }
 
-    public init(deviceID: AudioObjectID, engineRate: Double, ringBuffer: StereoRingBuffer, channelOffset: Int = 0, leftChannel: Int? = nil, rightChannel: Int? = nil, engineFrames: UInt32 = 256) {
+    public init(deviceID: AudioObjectID, engineRate: Double, ringBuffer: StereoRingBuffer, channelOffset: Int = 0, leftChannel: Int? = nil, rightChannel: Int? = nil, engineFrames: UInt32 = 256, lowLatency: Bool = false) {
         self.deviceID = deviceID
         self.channelOffset = channelOffset
         self.leftChannel = leftChannel; self.rightChannel = rightChannel
@@ -130,7 +141,8 @@ public final class AudioOutputIO {
         self.deviceBufferSize = AudioDeviceManager.shared.getDeviceBufferSize(id: deviceID)
         let devRate = AudioDeviceManager.shared.getDeviceSampleRate(id: deviceID)
         self.deviceSampleRate = devRate > 0 ? devRate : engineRate
-        self.resampler = AdaptiveResampler(sourceRate: engineRate, targetRate: self.deviceSampleRate, targetFill: min(0.65, Float(max(Double(engineFrames), Double(deviceBufferSize) * engineRate / self.deviceSampleRate) * 3 / 16384)))
+        self.resampler = AdaptiveResampler(sourceRate: engineRate, targetRate: self.deviceSampleRate)
+        ringBuffer.configurePlayback(.between(Double(engineFrames), Double(deviceBufferSize) * engineRate / self.deviceSampleRate, rate: engineRate, lowLatency: lowLatency))
 
         self.tempInterleaved = UnsafeMutablePointer<Float>.allocate(capacity: tempCapacity * 2)
         self.tempInterleaved.initialize(repeating: 0.0, count: tempCapacity * 2)
@@ -188,7 +200,7 @@ public final class AudioOutputIO {
 
         // Secondary outputs have clocks independent from A1, including devices
         // with the same advertised rate. Always run the elastic conversion path.
-        resampler.updateDrift(currentFillRatio: ringBuffer.fillRatio())
+        resampler.updateDrift(error: ringBuffer.playbackError(), ringRate: engineSampleRate, seconds: Double(framesToDeliver) / deviceSampleRate)
         let neededFromEngine = min(resampler.inputFrameCount(forTargetFrames: framesToDeliver), tempCapacity)
         ringBuffer.readForPlayback(into: tempInterleaved, frameCount: neededFromEngine)
         resampler.resample(

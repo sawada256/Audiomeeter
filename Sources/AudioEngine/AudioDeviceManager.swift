@@ -196,28 +196,47 @@ public final class AudioDeviceManager {
         }
     }
 
-    /// Output-side device latency in frames: device + safety offset + one IO buffer.
-    public func deviceLatency(id: AudioObjectID) -> Int {
-        var total = 0
-        for selector in [kAudioDevicePropertyLatency, kAudioDevicePropertySafetyOffset] {
-            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+    /// What the driver and the converters add on one side of a device, in frames:
+    /// device latency, safety offset and the latency of the first stream. The IO buffer is not included.
+    public func hardwareLatency(id: AudioObjectID, output: Bool) -> Int {
+        let scope = output ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeInput
+        func value(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope) -> Int {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
             var value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
-            if AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr { total += Int(value) }
+            return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? Int(value) : 0
         }
-        return total + Int(getDeviceBufferSize(id: id))
+        var streams = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var stream: AudioObjectID = 0, size = UInt32(MemoryLayout<AudioObjectID>.size) // The first stream is enough.
+        let hasStream = AudioObjectGetPropertyData(id, &streams, 0, nil, &size, &stream) == noErr && size > 0
+        return value(id, kAudioDevicePropertyLatency, scope) + value(id, kAudioDevicePropertySafetyOffset, scope)
+            + (hasStream ? value(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal) : 0)
     }
 
+    /// Output-side latency in frames, one IO buffer included.
+    public func deviceLatency(id: AudioObjectID) -> Int { hardwareLatency(id: id, output: true) + Int(getDeviceBufferSize(id: id)) }
+
+    /// IO buffer sizes the device accepts, within what the engine handles.
+    public func bufferSizeRange(id: AudioObjectID) -> ClosedRange<UInt32> {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSizeRange, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var range = AudioValueRange(), size = UInt32(MemoryLayout<AudioValueRange>.size)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &range) == noErr, range.mMinimum.isFinite, range.mMaximum.isFinite else { return 16...4096 }
+        let low = UInt32(min(4096, max(16, range.mMinimum.rounded(.up)))), high = UInt32(min(4096, max(16, range.mMaximum.rounded(.down))))
+        return low...max(low, high)
+    }
+
+    /// Sets the IO buffer this app uses with the device, or the nearest size it accepts.
     public func setDeviceBufferSize(id: AudioObjectID, frames: UInt32) throws {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyBufferFrameSize,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var newFrames = frames
+        guard frames >= 16, frames <= 4096 else { throw AudioConfigurationError.message(L10n.text("バッファサイズは16〜4096サンプルで指定してください。")) }
+        let range = bufferSizeRange(id: id)
+        var newFrames = min(range.upperBound, max(range.lowerBound, frames))
         let size = UInt32(MemoryLayout<UInt32>.size)
-        guard frames >= 32, frames <= 4096 else { throw AudioConfigurationError.message("Buffer must be between 32 and 4096 frames.") }
         let status = AudioObjectSetPropertyData(id, &address, 0, nil, size, &newFrames)
-        guard status == noErr else { throw AudioConfigurationError.message("Device rejected buffer size (OSStatus \(status)).") }
+        guard status == noErr else { throw AudioConfigurationError.message(L10n.text("デバイスがバッファサイズを受け付けませんでした (OSStatus {0})。", [String(status)])) }
     }
 
     public func setDeviceSampleRate(id: AudioObjectID, rate: Double) throws {

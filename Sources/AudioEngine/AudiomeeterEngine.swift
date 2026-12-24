@@ -90,7 +90,7 @@ public final class AudiomeeterEngine {
 
     // Runtime switches are atomics, so changing them never stops device IO.
     private let optionFlags = vm_counter_create()!
-    private enum Option: UInt64 { case latencyCompensation = 1, outputBusAlignment = 2, sidechainAlignment = 4 }
+    private enum Option: UInt64 { case latencyCompensation = 1, outputBusAlignment = 2, sidechainAlignment = 4, lowLatency = 8 }
     private func option(_ option: Option) -> Bool { vm_counter_load(optionFlags) & option.rawValue != 0 }
     private func setOption(_ option: Option, _ value: Bool) {
         let flags = vm_counter_load(optionFlags)
@@ -99,6 +99,42 @@ public final class AudiomeeterEngine {
     var latencyCompensationEnabled: Bool { get { option(.latencyCompensation) } set { setOption(.latencyCompensation, newValue) } }
     var outputBusAlignmentEnabled: Bool { get { option(.outputBusAlignment) } set { setOption(.outputBusAlignment, newValue) } }
     var sidechainAlignmentEnabled: Bool { get { option(.sidechainAlignment) } set { setOption(.sidechainAlignment, newValue) } }
+
+    // MARK: Low latency
+    //
+    // Three things change: every device in use gets the short buffer (not only A1), the rings
+    // between independent clocks keep a short reserve, and delays that exist only to
+    // line things up or look ahead are left out (bus alignment, limiter lookahead).
+
+    /// Buffer size for every device while the low-latency mode is on, nil while it is off.
+    /// Takes effect with the next `rebuildAndStart`.
+    private(set) var lowLatencyFrames: UInt32?
+    var isLowLatency: Bool { lowLatencyFrames != nil }
+    func setLowLatency(frames: UInt32?) {
+        lowLatencyFrames = frames.map { min(4096, max(16, $0)) }
+        setOption(.lowLatency, lowLatencyFrames != nil)
+    }
+    /// Buffer sizes found on the devices before the mode shortened them. The size is a
+    /// setting of this process only, so nothing is left behind when the app quits.
+    private var normalBuffers: [AudioObjectID: UInt32] = [:]
+    /// Gives a device the buffer of the current mode. Requires stopped IO.
+    private func applyBuffer(_ id: AudioObjectID, normal: UInt32? = nil) {
+        let manager = AudioDeviceManager.shared, current = manager.getDeviceBufferSize(id: id)
+        let wanted: UInt32
+        if let lowLatencyFrames {
+            if normalBuffers[id] == nil { normalBuffers[id] = current }
+            wanted = lowLatencyFrames
+        } else {
+            guard let size = normal ?? normalBuffers[id] else { return }
+            normalBuffers[id] = nil
+            wanted = size
+        }
+        // A device that refuses keeps its size; the converters read the actual one.
+        if current != wanted { try? manager.setDeviceBufferSize(id: id, frames: wanted) }
+    }
+    /// The buffer asked for A1 in the normal mode; also applied to a newly chosen A1.
+    private var requestedFrames: UInt32?
+
     private let packedBusOrder = vm_counter_create()!
     var busProcessingOrder: [BusProcessingStage] {
         get { (0..<5).map { BusProcessingStage.unpacked(vm_counter_load(packedBusOrder), at: $0) } }
@@ -299,7 +335,8 @@ public final class AudiomeeterEngine {
     }
 
     public func configureClock(rate: Double?, frames: UInt32) throws {
-        guard (32...4096).contains(frames), rate == nil || (rate!.isFinite && (8000...384000).contains(rate!)) else { throw AudioConfigurationError.message("Invalid clock settings.") }
+        guard (16...4096).contains(frames), rate == nil || (rate!.isFinite && (8000...384000).contains(rate!)) else { throw AudioConfigurationError.message(L10n.text("バッファサイズは16〜4096サンプルで指定してください。")) }
+        let frames = lowLatencyFrames ?? frames
         let resume = isRunning
         stop()
         defer { if resume { start() } }
@@ -314,7 +351,7 @@ public final class AudiomeeterEngine {
             }
             do {
                 if let rate { try AudioDeviceManager.shared.setDeviceSampleRate(id: id, rate: rate) }
-                try AudioDeviceManager.shared.setDeviceBufferSize(id: id, frames: frames)
+                if isLowLatency { applyBuffer(id) } else { try AudioDeviceManager.shared.setDeviceBufferSize(id: id, frames: frames); requestedFrames = frames }
             } catch {
                 try? AudioDeviceManager.shared.setDeviceSampleRate(id: id, rate: oldRate)
                 try? AudioDeviceManager.shared.setDeviceBufferSize(id: id, frames: oldFrames)
@@ -455,7 +492,11 @@ public final class AudiomeeterEngine {
     // Compile-time-only offline harness: exercises the actual mixer without device IO.
     func feedOffline(_ strip: StripID, _ samples: [Float]) {
         stripSourceAssigned[strip.rawValue] = true
-        samples.withUnsafeBufferPointer { _ = inputRingBuffers[strip]?.write(from: $0.baseAddress!, frameCount: samples.count / 2) }
+        guard let ring = inputRingBuffers[strip] else { return }
+        // No clocks here. A reserve of two blocks makes every strip start with the third block fed.
+        let reserve = Double(bufferSize) * 2
+        if ring.reserveFrames != reserve { ring.configurePlayback(PlaybackReserve(rate: engineSampleRate, reserve: reserve, maximum: reserve)) }
+        samples.withUnsafeBufferPointer { _ = ring.write(from: $0.baseAddress!, frameCount: samples.count / 2, at: 0) }
     }
     func renderOffline() -> [BusID: [Float]] {
         precondition(!isRunning)
@@ -566,7 +607,8 @@ public final class AudiomeeterEngine {
         if let id = masterDeviceID {
             let manager = AudioDeviceManager.shared
             if let preferredRate, abs(manager.getDeviceSampleRate(id: id) - preferredRate) >= 1 { try? manager.setDeviceSampleRate(id: id, rate: preferredRate) }
-            if let preferredFrames, manager.getDeviceBufferSize(id: id) != preferredFrames { try? manager.setDeviceBufferSize(id: id, frames: preferredFrames) }
+            requestedFrames = preferredFrames
+            applyBuffer(id, normal: preferredFrames)
             let rate = manager.getDeviceSampleRate(id: id)
             engineSampleRate = rate > 0 ? rate : 48000
             bufferSize = manager.getDeviceBufferSize(id: id)
@@ -620,6 +662,16 @@ public final class AudiomeeterEngine {
         configureInputIO(strip)
     }
 
+    /// Converters read the device's buffer size when they are built, so it is set first.
+    private func inputIO(_ id: AudioObjectID, _ ring: StereoRingBuffer, channelOffset: Int, left: Int?, right: Int?) -> AudioInputIO {
+        applyBuffer(id)
+        return AudioInputIO(deviceID: id, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: channelOffset, leftChannel: left, rightChannel: right, engineFrames: bufferSize, lowLatency: isLowLatency)
+    }
+    private func outputIO(_ id: AudioObjectID, _ ring: StereoRingBuffer, channelOffset: Int = 0, left: Int? = nil, right: Int? = nil) -> AudioOutputIO {
+        applyBuffer(id)
+        return AudioOutputIO(deviceID: id, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: channelOffset, leftChannel: left, rightChannel: right, engineFrames: bufferSize, lowLatency: isLowLatency)
+    }
+
     /// Builds the IO for one strip from its stored device. Requires stopped IO.
     private func configureInputIO(_ strip: StripID) {
         let device = stripDevices[strip]
@@ -633,15 +685,14 @@ public final class AudiomeeterEngine {
             dawEndpoints[strip] = device.flatMap { DAWDuplexTransport.endpoint($0.id) }
             dawRings[bus]?.reset()
             if let endpoint = dawEndpoints[strip], let ring = dawRings[bus] {
-                dawOutputs[bus] = AudioOutputIO(deviceID: endpoint, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: 0, engineFrames: bufferSize)
+                dawOutputs[bus] = outputIO(endpoint, ring)
             }
         }
         guard let dev = device, let ring = inputRingBuffers[strip] else { return }
         guard internalBus(dev.uid) == nil else { return }
         let actualID = dawEndpoints[strip] ?? dev.id
         if actualID == masterDeviceID { directInputs[strip.rawValue] = true; return }
-        let io = AudioInputIO(deviceID: actualID, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: stripSettings[strip]?.channelOffset ?? 0, leftChannel: stripSettings[strip]?.leftChannel, rightChannel: stripSettings[strip]?.rightChannel, engineFrames: bufferSize)
-        inputIOs[strip] = io
+        inputIOs[strip] = inputIO(actualID, ring, channelOffset: stripSettings[strip]?.channelOffset ?? 0, left: stripSettings[strip]?.leftChannel, right: stripSettings[strip]?.rightChannel)
     }
 
     public func assignOutputDevice(bus: BusID, device: AudioDeviceInfo?) {
@@ -661,6 +712,7 @@ public final class AudiomeeterEngine {
             let oldRate = engineSampleRate
             let oldFrames = bufferSize
             if let dev = device {
+                applyBuffer(dev.id, normal: requestedFrames)
                 engineSampleRate = dev.sampleRate > 0 ? dev.sampleRate : 48000.0
                 bufferSize = AudioDeviceManager.shared.getDeviceBufferSize(id: dev.id)
             }
@@ -684,8 +736,7 @@ public final class AudiomeeterEngine {
         directOutputs[bus.rawValue] = false
         guard let dev = busDevices[bus], let ring = outputRingBuffers[bus] else { return }
         if dev.id == masterDeviceID { directOutputs[bus.rawValue] = true; return }
-        let io = AudioOutputIO(deviceID: dev.id, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: busSettings[bus]?.channelOffset ?? 0, leftChannel: busSettings[bus]?.leftChannel, rightChannel: busSettings[bus]?.rightChannel, engineFrames: bufferSize)
-        outputIOs[bus] = io
+        outputIOs[bus] = outputIO(dev.id, ring, channelOffset: busSettings[bus]?.channelOffset ?? 0, left: busSettings[bus]?.leftChannel, right: busSettings[bus]?.rightChannel)
     }
 
     /// Input and secondary-output converters are constructed against the A1
@@ -695,7 +746,7 @@ public final class AudiomeeterEngine {
         for (strip, endpoint) in dawEndpoints {
             guard let bus = dawBus(for: strip), let ring = dawRings[bus] else { continue }
             dawOutputs[bus]?.stop(); ring.reset()
-            dawOutputs[bus] = AudioOutputIO(deviceID: endpoint, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: 0, engineFrames: bufferSize)
+            dawOutputs[bus] = outputIO(endpoint, ring)
         }
         let inputs = inputIOs.map { ($0.key, $0.value.deviceID, $0.value.channelOffset, $0.value.leftChannel, $0.value.rightChannel) }
         let outputs = outputIOs.map { ($0.key, $0.value.deviceID, $0.value.channelOffset, $0.value.leftChannel, $0.value.rightChannel) }
@@ -707,15 +758,11 @@ public final class AudiomeeterEngine {
 
         for (strip, deviceID, channelOffset, leftChannel, rightChannel) in inputs {
             guard let ring = inputRingBuffers[strip] else { continue }
-            ring.reset()
-            let io = AudioInputIO(deviceID: deviceID, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: channelOffset, leftChannel: leftChannel, rightChannel: rightChannel, engineFrames: bufferSize)
-            inputIOs[strip] = io
+            inputIOs[strip] = inputIO(deviceID, ring, channelOffset: channelOffset, left: leftChannel, right: rightChannel)
         }
         for (bus, deviceID, channelOffset, leftChannel, rightChannel) in outputs {
             guard let ring = outputRingBuffers[bus] else { continue }
-            ring.reset()
-            let io = AudioOutputIO(deviceID: deviceID, engineRate: engineSampleRate, ringBuffer: ring, channelOffset: channelOffset, leftChannel: leftChannel, rightChannel: rightChannel, engineFrames: bufferSize)
-            outputIOs[bus] = io
+            outputIOs[bus] = outputIO(deviceID, ring, channelOffset: channelOffset, left: leftChannel, right: rightChannel)
         }
     }
 
@@ -736,7 +783,7 @@ public final class AudiomeeterEngine {
             if wantsDirect || directInputs[strip.rawValue] {
                 changed = wantsDirect != directInputs[strip.rawValue] || stripDevices[strip]?.id != device?.id
             } else {
-                changed = inputIOs[strip]?.deviceID != actualID || (device != nil && inputIOs[strip]?.deviceSampleRate != device?.sampleRate || (device != nil && inputIOs[strip]?.deviceBufferSize != AudioDeviceManager.shared.getDeviceBufferSize(id: device!.id)))
+                changed = inputIOs[strip]?.deviceID != actualID || (device != nil && inputIOs[strip]?.deviceSampleRate != device?.sampleRate || (device != nil && inputIOs[strip]?.deviceBufferSize != AudioDeviceManager.shared.getDeviceBufferSize(id: actualID ?? device!.id)))
             }
             if changed {
                 beginChange()
@@ -861,10 +908,11 @@ public final class AudiomeeterEngine {
             dsp.process(buffer: bBuf, frames: clampedFrames, sampleRate: Float(engineSampleRate), gainDB: setting.gainDB,
                         isMuted: setting.isMuted, mode: setting.mode, limiterEnabled: false)
         case .limiter:
+            let lookahead = option(.lowLatency) ? 0 : setting.limiterLookaheadMS ?? 0
             dsp.processLimiter(buffer: bBuf, frames: clampedFrames, sampleRate: Float(engineSampleRate),
                                enabled: setting.isLimiterEnabled ?? true, thresholdDB: setting.limiterThresholdDB ?? -0.91515,
-                               ceilingDB: setting.limiterCeilingDB ?? 0, lookaheadMS: setting.limiterLookaheadMS ?? 0)
-            processedLatency += BusDSP.limiterLatency(sampleRate: Float(engineSampleRate), milliseconds: setting.limiterLookaheadMS ?? 0, enabled: setting.isLimiterEnabled ?? true)
+                               ceilingDB: setting.limiterCeilingDB ?? 0, lookaheadMS: lookahead)
+            processedLatency += BusDSP.limiterLatency(sampleRate: Float(engineSampleRate), milliseconds: lookahead, enabled: setting.isLimiterEnabled ?? true)
         }
     }
 
@@ -922,7 +970,7 @@ public final class AudiomeeterEngine {
         cycleDisabledMask = vm_counter_load(disabledInsertMask) | hidden
         let flags = vm_counter_load(optionFlags)
         let latencyCompensation = flags & Option.latencyCompensation.rawValue != 0
-        let outputAlignment = flags & Option.outputBusAlignment.rawValue != 0
+        let outputAlignment = flags & Option.outputBusAlignment.rawValue != 0 && flags & Option.lowLatency.rawValue == 0
         let sidechainAlignment = flags & Option.sidechainAlignment.rawValue != 0
         let busOrder = vm_counter_load(packedBusOrder)
         let localStripSettings = realtimeStripSettings
@@ -1121,7 +1169,7 @@ public final class AudiomeeterEngine {
             realtimeBusMeters[bus] = newMeter
             busAnalysisTap.write(bus: bus, bBuf, frames: clampedFrames)
 
-            if dawOutputs[bus] != nil { dawRings[bus]?.write(from: bBuf, frameCount: clampedFrames) }
+            if dawOutputs[bus] != nil { dawRings[bus]?.write(from: bBuf, frameCount: clampedFrames, at: HostClock.now) }
             // Route Bus samples to destination
             if bus == .A1 {
                 // Directly write to Master Hardware Output buffer if present
@@ -1135,7 +1183,7 @@ public final class AudiomeeterEngine {
                 }
             } else {
                 // Secondary buses write to their ring buffers
-                outputRingBuffers[bus]?.write(from: bBuf, frameCount: clampedFrames)
+                outputRingBuffers[bus]?.write(from: bBuf, frameCount: clampedFrames, at: HostClock.now)
             }
         }
 

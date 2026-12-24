@@ -1,18 +1,15 @@
 import Foundation
 import VMNative
 
-/// Real-time sample rate converter with Adaptive Clock Drift Compensation (PID / EMA Controller)
+/// Real-time sample rate converter with Adaptive Clock Drift Compensation (PI controller)
 public final class AdaptiveResampler {
     private var sourceSampleRate: Double
     private var targetSampleRate: Double
     private var nominalRatio: Double
 
     // Adaptive drift tracking state
-    private var smoothedFillLevel: Float = 0.5
-    private let targetFillLevel: Float
-    private let kp: Double = 0.02  // Proportional gain
-    private let ki: Double = 0.000002 // Integral gain
-    private var integralError: Double = 0.0
+    private var smoothedError = 0.0
+    private var integral = 0.0
     private var currentRatio: Double
     private var outputFrameRemainder: Double = 0.0
     private var inputFrameRemainder: Double = 0.0
@@ -35,9 +32,7 @@ public final class AdaptiveResampler {
     private let correctionBits = vm_counter_create()!
     public var correctionPPM: Double { Double(bitPattern: vm_counter_load(correctionBits)) }
 
-    public init(sourceRate: Double, targetRate: Double, targetFill: Float = 0.5) {
-        self.targetFillLevel = targetFill
-        self.smoothedFillLevel = targetFill
+    public init(sourceRate: Double, targetRate: Double) {
         self.sourceSampleRate = max(sourceRate, 8000.0)
         self.targetSampleRate = max(targetRate, 8000.0)
         self.nominalRatio = self.targetSampleRate / self.sourceSampleRate
@@ -91,8 +86,8 @@ public final class AdaptiveResampler {
             targetSampleRate = max(targetRate, 8000.0)
             nominalRatio = targetSampleRate / sourceSampleRate
             currentRatio = nominalRatio
-            integralError = 0.0
-            smoothedFillLevel = targetFillLevel
+            integral = 0
+            smoothedError = 0
             outputFrameRemainder = 0.0
             inputFrameRemainder = 0.0
             sourcePosition = 0
@@ -101,22 +96,24 @@ public final class AdaptiveResampler {
         }
     }
 
-    /// Update drift tracking controller based on ring buffer fill level (0.0 to 1.0)
-    public func updateDrift(currentFillRatio: Float) {
-        // Low-pass filter for smoothed fill level
-        let alpha: Float = 0.02
-        smoothedFillLevel = smoothedFillLevel * (1.0 - alpha) + currentFillRatio * alpha
-
-        let error = Double(smoothedFillLevel - targetFillLevel) / Double(max(0.001, targetFillLevel))
-        integralError += error
-        integralError = max(-2500.0, min(2500.0, integralError)) // anti-windup
+    /// Steers the ratio so that `error` (StereoRingBuffer.playbackError, in frames of a ring
+    /// running at `ringRate`) goes to zero. `seconds` is the length of this callback's block.
+    ///
+    /// Everything is defined in seconds, so the loop behaves the same at every buffer size:
+    /// an offset is worked off over about 5 s, and the constant part (the difference between
+    /// the two crystals, normally below 100 ppm) is learned within about 20 s. Steady state
+    /// moves by a few ppm, far below what can be heard as pitch.
+    public func updateDrift(error: Double, ringRate: Double, seconds: Double) {
+        guard error.isFinite, seconds > 0, ringRate > 0 else { return }
+        smoothedError += (error - smoothedError) * min(1, seconds / 0.5)
+        let proportional = smoothedError / (ringRate * 5)
+        integral = max(-0.002, min(0.002, integral + proportional * seconds / 20))
 
         // A fuller producer ring must produce fewer frames (and a fuller consumer
         // ring must consume more frames), hence the subtraction here.
-        let correction = (kp * error) + (ki * integralError)
-        let clampedCorrection = max(-0.005, min(0.005, correction))
-        currentRatio = nominalRatio * (1.0 - clampedCorrection)
-        vm_counter_store(correctionBits, (-clampedCorrection * 1_000_000).bitPattern)
+        let correction = max(-0.005, min(0.005, proportional + integral))
+        currentRatio = nominalRatio * (1.0 - correction)
+        vm_counter_store(correctionBits, (-correction * 1_000_000).bitPattern)
     }
 
     /// Number of target-clock frames to produce for a source-clock block.
