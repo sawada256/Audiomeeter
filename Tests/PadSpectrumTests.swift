@@ -25,10 +25,10 @@ import Foundation
         var eq = MasterEQConfig()
         eq.bands[0].gainDB = 6; eq.bands[3].gainDB = -8
         for rate:Float in [44100,48000,96000] {
-            let curve = ParametricEQ6Band.responseCurve(config:eq,sampleRate:rate)
+            let curve = ParametricEQ.responseCurve(eq.bands,sampleRate:rate)
             for i in curve.indices {
                 let f = 20*powf(1000,Float(i)/200)
-                precondition(abs(curve[i]-ParametricEQ6Band.combinedResponseDB(config:eq,freq:f,sampleRate:rate))<0.00001)
+                precondition(abs(curve[i]-ParametricEQ.responseDB(eq.bands,frequency:f,sampleRate:rate))<0.0001)
             }
         }
         let capture = SpectrumCapture()

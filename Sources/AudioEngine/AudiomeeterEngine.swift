@@ -839,7 +839,7 @@ public final class AudiomeeterEngine {
             processedLatency = processInserts(chains, target: .bus(bus), position: stage == .preInserts ? .pre : .post,
                                               buffer: bBuf, upstream: processedLatency, frames: clampedFrames, alignSidechains: alignSidechains)
         case .eq:
-            if setting.isEQEnabled { dsp.processEQ(buffer: bBuf, frames: clampedFrames, sampleRate: Float(engineSampleRate), config: setting.eqConfig) }
+            dsp.processEQ(buffer: bBuf, frames: clampedFrames, sampleRate: Float(engineSampleRate), config: setting.eqConfig, enabled: setting.isEQEnabled)
             spectrumCapture.write(bus: bus, buffer: bBuf, frames: clampedFrames, sampleRate: Float(engineSampleRate))
         case .fader:
             dsp.process(buffer: bBuf, frames: clampedFrames, sampleRate: Float(engineSampleRate), gainDB: setting.gainDB,

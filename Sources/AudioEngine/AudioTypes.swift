@@ -230,6 +230,8 @@ public struct EQBandConfig: Codable, Equatable, Identifiable {
     public var gainDB: Float
     public var q: Float
     public var isEnabled: Bool
+    /// Cut filters only: 1...4 = 12, 24, 36, 48 dB/oct. nil: 12, as before slopes existed.
+    public var slope: Int?
 
     public init(id: Int, type: FilterType, freqHz: Float, gainDB: Float = 0.0, q: Float = 1.0, isEnabled: Bool = true) {
         self.id = id
@@ -244,6 +246,9 @@ public struct EQBandConfig: Codable, Equatable, Identifiable {
 public struct MasterEQConfig: Codable, Equatable {
     public var isEnabled: Bool
     public var bands: [EQBandConfig]
+    /// Separate bands for mid (L+R) and side (L−R), applied after `bands`.
+    public var midBands: [EQBandConfig]?
+    public var sideBands: [EQBandConfig]?
 
     public init(isEnabled: Bool = false) {
         self.isEnabled = isEnabled

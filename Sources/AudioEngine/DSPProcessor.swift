@@ -194,98 +194,6 @@ public struct BiquadFilter {
     }
 }
 
-/// 6-Band Parametric Master Bus EQ
-public final class ParametricEQ6Band {
-    private var filters: [BiquadFilter] = Array(repeating: BiquadFilter(), count: 6)
-    private var skipped = [Bool](repeating: true, count: 6)
-    /// The band parameters last applied, held by value. Keeping the caller's
-    /// MasterEQConfig instead retained its heap-allocated `bands` array, and replacing
-    /// it on the render thread could release the last reference to the previous
-    /// array there (after the UI thread had drained the retired settings snapshot).
-    private struct BandState: Equatable {
-        var type = FilterType.peaking, freqHz: Float = 0, gainDB: Float = 0, q: Float = 0, isEnabled = false
-    }
-    private var bandStates = [BandState](repeating: BandState(), count: 6)
-    private var bandCount = 0
-    private var isEnabled = false
-    private var configured = false
-    private var lastSampleRate: Float = 0.0
-
-    public init() {}
-
-    public func reset() {
-        for i in 0..<filters.count {
-            filters[i].reset()
-        }
-    }
-
-    public func update(config: MasterEQConfig, sampleRate: Float) {
-        let count = min(6, config.bands.count)
-        isEnabled = config.isEnabled
-        if configured && lastSampleRate == sampleRate && bandCount == count {
-            var same = true
-            for i in 0..<count where !Self.matches(config.bands[i], bandStates[i]) { same = false; break }
-            if same { return }
-        }
-        configured = true
-        bandCount = count
-        lastSampleRate = sampleRate
-
-        for i in 0..<count {
-            let band = config.bands[i]
-            bandStates[i] = BandState(type: band.type, freqHz: band.freqHz, gainDB: band.gainDB, q: band.q, isEnabled: band.isEnabled)
-            if band.isEnabled {
-                filters[i].configure(type: band.type, sampleRate: sampleRate, freqHz: band.freqHz, gainDB: band.gainDB, q: band.q)
-            } else {
-                filters[i].configure(type: .peaking, sampleRate: sampleRate, freqHz: 1000.0, gainDB: 0.0, q: 1.0)
-            }
-        }
-    }
-    private static func matches(_ band: EQBandConfig, _ state: BandState) -> Bool {
-        band.type == state.type && band.freqHz == state.freqHz && band.gainDB == state.gainDB && band.q == state.q && band.isEnabled == state.isEnabled
-    }
-
-    public func process(buffer: UnsafeMutablePointer<Float>, frames: Int) {
-        guard configured, isEnabled else { return }
-        for i in 0..<bandCount {
-            // A disabled band glides to unity before it is skipped; a re-enabled band
-            // restarts from clean state at unity and glides to its new response.
-            let active = bandStates[i].isEnabled || !(filters[i].isSettled && filters[i].targetIsIdentity)
-            guard active else { skipped[i] = true; continue }
-            if skipped[i] { filters[i].clearState(); skipped[i] = false }
-            filters[i].processBlock(buffer, frames: frames)
-        }
-    }
-
-    /// Configure each filter once for an entire display curve, rather than per pixel.
-    public static func responseCurve(config: MasterEQConfig, sampleRate: Float, points: Int = 201) -> [Float] {
-        let filters = config.bands.filter { $0.isEnabled }.map { band -> BiquadFilter in
-            var filter = BiquadFilter()
-            filter.configure(type: band.type, sampleRate: sampleRate, freqHz: band.freqHz, gainDB: band.gainDB, q: band.q)
-            return filter
-        }
-        return (0..<max(2,points)).map { i in
-            let frequency = 20 * powf(1000,Float(i)/Float(max(2,points)-1))
-            let sum = filters.reduce(Float(0)) { $0 + $1.frequencyResponseDB(freq:frequency,sampleRate:sampleRate) }
-            return max(-30,min(30,sum))
-        }
-    }
-
-    /// Calculate combined frequency response in dB across all 6 bands
-    public static func combinedResponseDB(config: MasterEQConfig, freq: Float, sampleRate: Float = 48000.0) -> Float {
-        var totalDB: Float = 0.0
-        var tempFilter = BiquadFilter()
-
-        for band in config.bands {
-            if band.isEnabled {
-                tempFilter.configure(type: band.type, sampleRate: sampleRate, freqHz: band.freqHz, gainDB: band.gainDB, q: band.q)
-                totalDB += tempFilter.frequencyResponseDB(freq: freq, sampleRate: sampleRate)
-            }
-        }
-        return max(-30.0, min(30.0, totalDB))
-    }
-}
-
 /// Karaoke Center Cancel (Vocal Remover) with Bass Preservation
 public final class KaraokeProcessor {
     private var bassLP_L = BiquadFilter()
@@ -510,11 +418,11 @@ public final class StripDSP {
     }
 }
 
-/// Master Bus DSP (Gain, Bus Mode, 6-band Parametric EQ, Limiter)
+/// Master Bus DSP (Gain, Bus Mode, Parametric EQ, Limiter)
 public final class BusDSP {
     private var currentGainLinear: Float = 1.0
     private var targetGainLinear: Float = 1.0
-    private var eq = ParametricEQ6Band()
+    private let eq = ParametricEQ()
 
     public private(set) var limiterReductionDB: Float = 0
     private var limiterHoldFrames = 0
@@ -600,8 +508,9 @@ public final class BusDSP {
         if limiterEnabled { processLimiter(buffer: buffer, frames: frames, sampleRate: sampleRate) }
     }
 
-    public func processEQ(buffer: UnsafeMutablePointer<Float>, frames: Int, sampleRate: Float, config: MasterEQConfig) {
-        eq.update(config: config, sampleRate: sampleRate)
+    /// Call it with `enabled: false` too: switching off fades to the dry signal.
+    public func processEQ(buffer: UnsafeMutablePointer<Float>, frames: Int, sampleRate: Float, config: MasterEQConfig, enabled: Bool = true) {
+        eq.update(config: config, enabled: enabled, sampleRate: sampleRate)
         eq.process(buffer: buffer, frames: frames)
     }
 
