@@ -10,13 +10,16 @@ final class InputPadDSP {
     private var lastState = PadState(x: 99, y: 99)
     private var lastRate: Float = 0
     private var lastSmooth = false
+    /// PITCH at exactly 0 semitones: blend from the two moving taps to the fixed
+    /// centre tap (0 = shifter, 1 = centre tap only).
+    private var unity: Float = 0
     static func latencyFrames(mode: InputPadMode, smooth: Bool, rate: Float) -> Int {
         mode == .pitch ? Int(rate * (smooth ? 0.020 : 0.010)) + 2 : 0
     }
     func reset() {
         for i in filters.indices { filters[i].reset() }
         history.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
-        cursor = 0; phase = 0; lastMode = nil
+        cursor = 0; phase = 0; unity = 0; lastMode = nil
     }
     private func read(_ delay: Float, _ channel: Int) -> Float {
         let position = Float(cursor) - delay
@@ -60,14 +63,24 @@ final class InputPadDSP {
         let ratio = powf(2,x)
         let increment = mode == .pitch ? (1-ratio)/window : (0.1+2.4*(x+1))/rate
         let depth = abs(y), wet = depth*0.5
+        // At a ratio of exactly 1 the taps stop moving. Wherever they stopped they are
+        // two different delays, so their sum is a comb filter (a double-click reset of
+        // the pad left notches of 15 dB and more) and neither tap has the reported
+        // latency. Fade to the centre tap over 5 ms instead; once there, park the phase
+        // at 0, where both taps coincide with it, so leaving unity is seamless too.
+        let atUnity = mode == .pitch && increment == 0
+        let unityStep = 1 / max(1, rate * 0.005)
         for frame in 0..<frames {
             history[cursor*2] = buffer[frame*2]; history[cursor*2+1] = buffer[frame*2+1]
             if mode == .pitch {
                 let second = phase < 0.5 ? phase+0.5 : phase-0.5
                 let weight = 0.5-0.5*cosf(2*Float.pi*phase)
+                if atUnity { unity = min(1, unity + unityStep); if unity == 1 { phase = 0 } }
+                else if unity > 0 { unity = max(0, unity - unityStep) }
                 for ch in 0..<2 {
-                    let shifted = read(2+phase*window,ch)*weight + read(2+second*window,ch)*(1-weight)
                     let dry = read(window/2+2,ch)
+                    var shifted = unity == 1 ? dry : read(2+phase*window,ch)*weight + read(2+second*window,ch)*(1-weight)
+                    if unity > 0 && unity < 1 { shifted += (dry - shifted) * unity }
                     let mix = 1-abs(y)*0.75
                     buffer[frame*2+ch] = shifted*mix + dry*(1-mix)
                 }
