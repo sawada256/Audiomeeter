@@ -150,7 +150,7 @@ public final class AppState: ObservableObject {
     @Published var insertHasBypassParameter: [UUID: Bool] = [:]
     var pluginRestartCounts: [UUID: Int] = [:]
     private var pluginFaultSince: [UUID: Date] = [:]
-    private var pluginRestartWindow: [UUID: (start: Date, count: Int)] = [:]
+    private var pluginRestartAttempts: [UUID: Int] = [:]
     func setDefaultBypassMode(_ mode: InsertBypassMode) { defaultBypassMode = mode; saveSettings() }
     func setAutomaticPluginRestart(_ enabled: Bool) { automaticPluginRestart = enabled; saveSettings() }
 
@@ -1102,7 +1102,7 @@ extension AppState {
     public func editInsert(target: InsertTarget, id: UUID) {
         guard let slot = hostedInsert(target, id) else { return }
         slot.refresh()
-        if !slot.status.isEmpty && !slot.isLoading { restartInsert(target: target, id: id, showEditor: true); return }
+        if !slot.status.isEmpty && !slot.isLoading { pluginRestartAttempts[id] = nil; restartInsert(target: target, id: id, showEditor: true); return }
         slot.showEditor()
     }
 
@@ -1210,6 +1210,7 @@ extension AppState {
         saveSettings()
     }
     public func retryInsert(target: InsertTarget, id: UUID) {
+        pluginRestartAttempts[id] = nil
         restartInsert(target: target, id: id)
         refreshPlugins()
     }
@@ -1225,18 +1226,22 @@ extension AppState {
                 // per open request instead of every five seconds forever.
                 if slot.needsEditorRecovery { restarts.append((target, id, true, slot.editorRecoveryCount + 1)); continue }
                 slot.refresh()
-                // Automatic recovery for crashed or late workers: wait 2 s, at most 3 times per minute.
+                // Automatic recovery for crashed or late workers: wait 2 s, and give up after 3
+                // attempts until the plugin has run for a minute (or the user reloads it). One
+                // that keeps crashing while loading would otherwise be relaunched forever.
                 let code = slot.faultCode
                 if automaticPluginRestart && (code == 2 || code == 3) {
                     let since = pluginFaultSince[id] ?? now
                     pluginFaultSince[id] = since
-                    let window = pluginRestartWindow[id] ?? (start: now, count: 0)
-                    let recent: (start: Date, count: Int) = now.timeIntervalSince(window.start) < 60 ? window : (start: now, count: 0)
-                    if now.timeIntervalSince(since) >= 2 && recent.count < 3 {
-                        pluginRestartWindow[id] = (recent.start, recent.count + 1); pluginFaultSince[id] = nil
+                    let attempts = pluginRestartAttempts[id] ?? 0
+                    if now.timeIntervalSince(since) >= 2 && attempts < 3 {
+                        pluginRestartAttempts[id] = attempts + 1; pluginFaultSince[id] = nil
                         restarts.append((target, id, false, 0))
                     }
-                } else if code == 0 { pluginFaultSince[id] = nil }
+                } else if code == 0 {
+                    pluginFaultSince[id] = nil
+                    if pluginRestartAttempts[id] != nil && slot.runningSeconds > 60 { pluginRestartAttempts[id] = nil }
+                }
                 if insertStatus[id] != slot.status { insertStatus[id] = slot.status }
                 if insertSideChannels[id] != slot.sidechainChannels { insertSideChannels[id] = slot.sidechainChannels }
                 let parts = (0..<slot.partCount).map { slot.partName($0) }
