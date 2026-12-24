@@ -5,6 +5,8 @@
 //   AM_TEST_LOAD_CRASH      abort while being created
 //   AM_TEST_LOAD_DIALOG     show a modal alert while being created (closes itself after N s)
 //   AM_TEST_EDITOR_DIALOG   show a modal alert while the editor is being created (same)
+//   AM_TEST_VALUE           the state it starts with ("default" otherwise)
+//   AM_TEST_ASYNC_STATE     apply a restored state half a second late, as some plugins do
 //   AM_TEST_LOG             append one line per creation / editor creation / file command
 //   AM_TEST_COMMAND         file polled by the open editor: one command, removed when done
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -84,8 +86,6 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
-    // The state is returned only after it was read once: a plugin that restores
-    // asynchronously reports its defaults right after setState.
     void getStateInformation(juce::MemoryBlock& state) override { state.replaceWith(value.data(), value.size()); }
     void setStateInformation(const void* data, int size) override {
         std::string restored(static_cast<const char*>(data), (size_t)size);
@@ -93,6 +93,6 @@ public:
         else value = restored;
     }
 private:
-    std::string value = "default";
+    std::string value = setting("AM_TEST_VALUE") ? setting("AM_TEST_VALUE") : "default";
 };
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new TestBehaviour; }

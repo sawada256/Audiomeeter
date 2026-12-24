@@ -52,6 +52,7 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         defer { try? FileManager.default.removeItem(at: folder) }
         setenv("AM_TEST_LOG", log.path, 1); setenv("AM_TEST_COMMAND", command.path, 1)
         try editorNeverShowsADockIcon()
+        try asynchronousState()
     }
 
     static func editorNeverShowsADockIcon() throws {
@@ -85,5 +86,30 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         slot.showEditor(); precondition(wait(10) { frontmostWorkerWindow() == pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }, "Opening an editor again must bring it to the front")
         other.shutdown(); slot.shutdown()
         pass("Worker has no Dock icon before, while and after its editor is open; the editor takes focus and closes with Cmd-W/Cmd-Q")
+    }
+
+    /// Refreshes like the app does until the slot settles, and past the worker's exit.
+    static func settle(_ slot: HostedInsert, seconds: Double = 15) {
+        _ = wait(seconds) { slot.refresh(); return slot.isLoaded || slot.faultCode != 0 }
+        for _ in 0..<5 { usleep(100_000); slot.refresh() }
+    }
+
+    static func asynchronousState() throws {
+        func snapshot(_ slot: HostedInsert) -> String {
+            slot.requestSnapshot(); precondition(wait(5) { slot.snapshotReady }); return slot.snapshot().state
+        }
+        var saved = "", initial = ""
+        try with(["AM_TEST_VALUE": "saved"]) { let slot = try insert(); settle(slot); saved = snapshot(slot); slot.shutdown() }
+        do { let slot = try insert(); settle(slot); initial = slot.config.state; slot.shutdown() }
+        precondition(!saved.isEmpty && !initial.isEmpty && saved != initial, "A new insert reports its first state")
+        try with(["AM_TEST_ASYNC_STATE": "1"]) {
+            let slot = try insert(state: saved)
+            precondition(wait(15) { slot.refresh(); return slot.isLoaded }); slot.refresh()
+            precondition(slot.config.state == saved, "Loading must not overwrite the saved settings with the plugin's defaults")
+            _ = wait(0.8) { false }
+            precondition(snapshot(slot) == saved, "The restored state is what later snapshots return")
+            slot.shutdown()
+        }
+        pass("Saved settings survive a plugin that restores them asynchronously")
     }
 }

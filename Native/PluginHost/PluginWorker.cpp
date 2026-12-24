@@ -130,7 +130,9 @@ public:
             __atomic_add_fetch(&target->touchedSerial,1,__ATOMIC_RELEASE);
         },shared);
         parameterList.replaceWithText(String::fromUTF8(vm_juce_parameters(plugin)));
-        saveState();
+        // A restored state is not read back here. Some plugins apply it asynchronously and
+        // still report their defaults now, which would replace the saved settings with them.
+        saveState(state.isEmpty());
         audio=std::thread([this] { render(); });
         __atomic_store_n(&shared->ready,1,__ATOMIC_RELEASE);
         startTimer(100);
@@ -176,10 +178,10 @@ public:
     // rewriting an unchanged file cost a disk write here and a re-read and re-parse of
     // the whole (possibly large) state in the app, which reacts to the file's stamp.
     String savedMetadata;
-    void saveState() {
+    void saveState(bool withState=true) {
         auto* result=new DynamicObject();
         result->setProperty("name",String::fromUTF8(vm_juce_name(plugin)));
-        result->setProperty("state",String::fromUTF8(vm_juce_state(plugin)));
+        if(withState) result->setProperty("state",String::fromUTF8(vm_juce_state(plugin)));
         auto text=JSON::toString(var(result));
         if(text==savedMetadata && metadata.existsAsFile()) return;
         if(metadata.replaceWithText(text)) savedMetadata=std::move(text);
