@@ -123,6 +123,7 @@ final class HostedInsert {
     private var directory: URL!
     private var semaphore = ""
     private var started = Date()
+    private var readySince: Date?
     private let sideDelay = StereoDelayLine()
     private let mainDelay = StereoDelayLine()
     private let alignmentCounter = vm_counter_create()!
@@ -143,8 +144,10 @@ final class HostedInsert {
     private(set) var parameters: [PluginParameterInfo] = []
     private var parametersLoaded = false
     var needsEditorRecovery: Bool {
-        guard let handle, vmw_ready(handle) == 1, let editorRequested else { return false }
-        return editorRecoveries < 1 && vmw_editor_ack(handle) < editorToken && Date().timeIntervalSince(editorRequested) > 5
+        // Counted from when the plugin became ready: an editor asked for during a long load
+        // is answered right after it, and is not a blocked worker.
+        guard let handle, vmw_ready(handle) == 1, let editorRequested, let readySince else { return false }
+        return editorRecoveries < 1 && vmw_editor_ack(handle) < editorToken && Date().timeIntervalSince(max(editorRequested, readySince)) > 5
     }
     /// Editor recoveries already spent on this open request (carried to the replacement).
     var editorRecoveryCount: Int { editorRecoveries }
@@ -167,7 +170,7 @@ final class HostedInsert {
     }
     deinit { dispose(); sideBuffer.deallocate(); partBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter) }
     private func launch(rate: Double, block: UInt32) throws {
-        self.rate = rate; self.block = block; faultMessage = nil; started = Date(); parametersLoaded = false; metadataStamp = nil
+        self.rate = rate; self.block = block; faultMessage = nil; started = Date(); readySince = nil; parametersLoaded = false; metadataStamp = nil
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("audiomeeter-worker-\(token)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -270,6 +273,7 @@ final class HostedInsert {
             if let state = metadata["state"] as? String { config.state = state }
             if let error = metadata["error"] as? String { faultMessage = error }
         }
+        if vmw_ready(handle) == 1 && readySince == nil { readySince = Date() }
         if !parametersLoaded, vmw_ready(handle) == 1,
            let data = try? Data(contentsOf: directory.appendingPathComponent("parameters.json")),
            let list = try? JSONDecoder().decode([PluginParameterInfo].self, from: data) {

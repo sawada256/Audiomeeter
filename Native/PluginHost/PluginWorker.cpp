@@ -50,7 +50,7 @@ class PluginWorker final : public JUCEApplication, private Timer {
     uint64_t editorSeen=0, snapshotSeen=0, resetSeen=0;
     int snapshots=0;
     double rate=48000;
-    bool editorWasVisible=false;
+    bool editorWasVisible=false, openingEditor=false;
     // Timer ticks the editor has been hidden. It is freed only after a few, so a window
     // hidden while the plugin is still handling the close is not deleted under it.
     static constexpr int editorReleaseTicks=3;
@@ -188,7 +188,14 @@ public:
     }
     void timerCallback() override {
         auto editor=__atomic_load_n(&shared->editorCommand,__ATOMIC_ACQUIRE);
-        if(editor!=editorSeen) { vm_juce_editor(plugin); editorSeen=editor; __atomic_store_n(&shared->editorAck,editor,__ATOMIC_RELEASE); }
+        // Creating an editor can take seconds or run a modal loop (a licence dialog), in which
+        // this timer keeps firing. Acknowledge first, so the app does not mistake a slow editor
+        // for a blocked worker and restart it, and never start a second editor from inside.
+        if(editor!=editorSeen) {
+            editorSeen=editor; __atomic_store_n(&shared->editorAck,editor,__ATOMIC_RELEASE);
+            if(openingEditor) Process::makeForegroundProcess(); // Raise the dialog it waits in.
+            else { const ScopedValueSetter<bool> opening(openingEditor,true); vm_juce_editor(plugin); }
+        }
         auto snapshot=__atomic_load_n(&shared->snapshotCommand,__ATOMIC_ACQUIRE);
         const bool visible=vm_juce_editor_visible(plugin);
         if(editorWasVisible && !visible) { vm_return_focus_to_parent((int)getppid()); vm_stay_accessory(); }

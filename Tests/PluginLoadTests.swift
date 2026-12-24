@@ -53,6 +53,7 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         setenv("AM_TEST_LOG", log.path, 1); setenv("AM_TEST_COMMAND", command.path, 1)
         try editorNeverShowsADockIcon()
         try asynchronousState()
+        try editorDuringSlowLoadAndDialogs()
     }
 
     static func editorNeverShowsADockIcon() throws {
@@ -111,5 +112,36 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
             slot.shutdown()
         }
         pass("Saved settings survive a plugin that restores them asynchronously")
+    }
+
+    static func editorDuringSlowLoadAndDialogs() throws {
+        try with(["AM_TEST_LOAD_SECONDS": "7"]) {
+            let slot = try insert(); slot.showEditor(); let pid = slot.workerProcessID!
+            var recovery = false
+            precondition(wait(20) { recovery = recovery || slot.needsEditorRecovery; slot.refresh(); return windowCount(pid) == 1 }, slot.status)
+            _ = wait(1) { recovery = recovery || slot.needsEditorRecovery; slot.refresh(); return false }
+            precondition(!recovery, "An editor requested during a long load must not restart the worker")
+            slot.shutdown()
+        }
+        try with(["AM_TEST_EDITOR_DIALOG": "7"]) {
+            try? FileManager.default.removeItem(at: log)
+            let slot = try insert(); settle(slot); slot.showEditor()
+            var recovery = false
+            _ = wait(2) { slot.refresh(); return false }
+            slot.showEditor() // Impatient second click while the dialog is up.
+            precondition(wait(15) { recovery = recovery || slot.needsEditorRecovery; slot.refresh(); return lines().contains("editor") && NSRunningApplication(processIdentifier: slot.workerProcessID!) != nil && editorReady() })
+            precondition(!recovery, "A dialog shown by the editor must not restart the worker")
+            precondition(lines().filter { $0 == "editor" }.count == 1, "One editor per plugin: \(lines())")
+            slot.shutdown()
+        }
+        pass("Editors opened during a long load or with a dialog are built once and not restarted")
+    }
+    /// The finished editor polls for commands; a dialog in its constructor does not.
+    static func editorReady() -> Bool {
+        if !FileManager.default.fileExists(atPath: command.path) {
+            if lines().contains(where: { $0.hasPrefix("report") }) { return true }
+            try? Data("report".utf8).write(to: command, options: .atomic)
+        }
+        return false
     }
 }
