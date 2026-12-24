@@ -62,9 +62,49 @@ import Foundation
         }
     }
 
+    /// A para-out part sent to a bus carries its insert's latency. Strips routed to
+    /// that bus directly must be delayed to meet it, as they are for any other route.
+    static func partSendsAreDelayCompensated() throws {
+        let plugin = FileManager.default.currentDirectoryPath + "/.build/plugin-host/VMTestStem_artefacts/Release/VST3/Audiomeeter Test Stem.vst3"
+        guard FileManager.default.fileExists(atPath: plugin) else { print("EngineReviewTests: test plugins not built, para-out PDC skipped"); return }
+        for frames: UInt32 in [128, 512] {
+            for viaStrip in [false, true] {
+                let engine = try engine(frames: frames)
+                var config = InsertConfig(path: plugin, name: "Stem", position: .post)
+                // Part 1 (a quarter of the input) goes to B1, directly or through another strip.
+                config.partRoutes = [viaStrip ? .strip(.hardware3) : .bus(.B1)]
+                let insert = try HostedInsert(config: config, rate: 48000, block: frames)
+                for _ in 0..<500 { insert.refresh(); if insert.status.isEmpty { break }; usleep(20000) }
+                precondition(insert.status.isEmpty, insert.status)
+                engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true) }
+                engine.updateStripSettings(strip: .virtualAUX) { $0.routing = RoutingMatrix(b1: true) }
+                // A third source with its own latency (the PITCH pad at 0: 482 frames),
+                // which is longer than the insert's at 128 frames and shorter at 512.
+                engine.updateStripSettings(strip: .hardware1) { $0.routing = RoutingMatrix(b1: true); $0.padMode = .pitch; $0.padPitch = PadState() }
+                if viaStrip { engine.updateStripSettings(strip: .hardware3) { $0.routing = RoutingMatrix(b1: true); $0.padMode = .pan } }
+                engine.inserts[.strip(.virtualVAIO)] = [insert]
+                let count = Int(frames), zeros = [Float](repeating: 0, count: count * 2)
+                for _ in 0..<12 { for strip in [StripID.virtualVAIO, .virtualAUX, .hardware1] { engine.feedOffline(strip, zeros) }; _ = engine.renderOffline(); usleep(12000) }
+                var b1 = [Float]()
+                for block in 0..<12 {
+                    var main = zeros, direct = zeros
+                    if block == 3 { main[0] = 0.4; main[1] = 0.4; direct[0] = 0.5; direct[1] = 0.5 }
+                    engine.feedOffline(.virtualVAIO, main); engine.feedOffline(.virtualAUX, direct)
+                    engine.feedOffline(.hardware1, direct.map { $0 * 0.5 })
+                    b1 += left(engine.renderOffline()[.B1]!); usleep(12000)
+                }
+                // Skip the ring priming blocks; both impulses entered the mixer in the same block.
+                let peaks = b1.indices.filter { abs(b1[$0]) > 0.01 }
+                precondition(peaks.count == 1 && abs(b1[peaks[0]] - 0.85) < 0.001,
+                             "\(frames) frames, via strip \(viaStrip): the part (0.1), the direct strip (0.5) and the pitch strip (0.25) must land on B1 together, found \(peaks.map { ($0, b1[$0]) })")
+            }
+        }
+    }
+
     static func main() throws {
         try nonFiniteInputDoesNotStick()
         try muteDoesNotClick()
-        print("Engine review tests passed: non-finite input recovery, click-free mute")
+        try partSendsAreDelayCompensated()
+        print("Engine review tests passed: non-finite input recovery, click-free mute, para-out delay compensation")
     }
 }

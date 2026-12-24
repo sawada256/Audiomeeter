@@ -219,6 +219,7 @@ public final class AudiomeeterEngine {
     private var busDelays: [BusID: StereoDelayLine] = [:]
     private var busOutputDelays: [BusID: StereoDelayLine] = [:]
     private var playbackDelays: [BusID: StereoDelayLine] = [:]
+    private var partDelays: [BusID: StereoDelayLine] = [:]
     private let routeScratch = UnsafeMutablePointer<Float>.allocate(capacity: 8192)
     private var graphRouting = [MixerTopology.Mask](repeating: 0, count: MixerTopology.nodes)
     /// Per strip (raw value), the buses it is routed to this cycle (bit = bus raw value).
@@ -470,7 +471,7 @@ public final class AudiomeeterEngine {
             feedbackTap.initialize(repeating: 0, count: maxFrameCapacity * 2)
             feedbackBusTaps[bus] = feedbackTap
             busDelays[bus] = StereoDelayLine()
-            busOutputDelays[bus] = StereoDelayLine(); playbackDelays[bus] = StereoDelayLine()
+            busOutputDelays[bus] = StereoDelayLine(); playbackDelays[bus] = StereoDelayLine(); partDelays[bus] = StereoDelayLine()
         }
         routeScratch.initialize(repeating: 0, count: 8192)
     }
@@ -524,6 +525,7 @@ public final class AudiomeeterEngine {
         for delay in busDelays.values { delay.reset() }
         for delay in busOutputDelays.values { delay.reset() }
         for delay in playbackDelays.values { delay.reset() }
+        for delay in partDelays.values { delay.reset() }
         for slots in inserts.values { for slot in slots { slot.reset() } }
         reclaimRetiredChains()
         isRunning = true
@@ -1104,6 +1106,11 @@ public final class AudiomeeterEngine {
                         incomingLatency = max(incomingLatency, nodeLatencies[MixerTopology.node(strip)])
                     }
                 }
+                // A para-out send arrives with the latency of the insert that produced it.
+                // It counts like a routed strip: without this, a strip routed straight to
+                // the bus ran ahead of a part sent to the same bus by the insert's latency.
+                let receivesParts = cycleHasPartSends && partReceivers & (1 << node) != 0
+                if alignRoutes && receivesParts { incomingLatency = max(incomingLatency, partSendLatency[node]) }
                 memset(bBuf, 0, clampedFrames * 8)
                 for strip in allStrips where cycleStripRoutes[strip.rawValue] & (1 << bus.rawValue) != 0 {
                     let delay = alignRoutes ? incomingLatency - nodeLatencies[MixerTopology.node(strip)] : 0
@@ -1116,7 +1123,10 @@ public final class AudiomeeterEngine {
                     realtimeCompensation[strip.rawValue] = max(realtimeCompensation[strip.rawValue], delay)
                 }
                 // Para-out sends from inserts that already ran this cycle.
-                if cycleHasPartSends && partReceivers & (1 << node) != 0 {
+                if receivesParts {
+                    // And the sends wait for a later strip. They share one accumulator, so
+                    // sends of different latency into one bus are aligned to the latest.
+                    if alignRoutes { partDelays[bus]?.process(partSendBuffers[node], frames: clampedFrames, delay: incomingLatency - partSendLatency[node]) }
                     vDSP_vadd(bBuf, 1, partSendBuffers[node], 1, bBuf, 1, vDSP_Length(clampedFrames * 2))
                 }
                 // Tape playback is another zero-latency input to the bus summing point.
