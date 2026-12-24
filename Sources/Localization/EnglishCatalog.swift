@@ -520,5 +520,6 @@ enum EnglishCatalog {
     "低遅延モード中は先読みを使いません。": "Lookahead is not used in low-latency mode.",
     "デバイス側": "Device side",
     "経路の遅延はプラグイン・プロセス通信・同期ディレイの合計です。デバイス側は、機器の申告値・バッファ・クロック間の受け渡しの推定値です（橙色は途切れのため自動で広げた経路）。直結＝A1と同じ機器で、受け渡しとクロック補正を通りません。": "Path delay is the sum of plugins, process communication and alignment. Device side is an estimate from the driver's values, the buffer and the hand-over between clocks (orange: enlarged automatically after dropouts). Direct = same device as A1, without hand-over or clock correction.",
+    "テンポとキーは約5秒の音楽から推定します。チューナーは単音に反応します（A4 = 440 Hz）。クリックで測り直し": "Tempo and key are estimated from about 5 seconds of music. The tuner reacts to single notes (A4 = 440 Hz). Click to start afresh",
     ]
 }

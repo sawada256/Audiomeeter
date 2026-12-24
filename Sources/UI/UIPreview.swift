@@ -31,7 +31,7 @@ import AppKit
         if ProcessInfo.processInfo.arguments.contains("--check-dialogs") { Task { await checkDialogs(window) }; return }
         if ProcessInfo.processInfo.arguments.contains("--check-eq") { Task { await checkEQ(window) }; return }
         guard let path = value("--snapshot") else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (value("--wait").flatMap(Double.init) ?? 1.5)) {
             write(target, to: path)
             exit(0)
         }
@@ -186,8 +186,18 @@ import AppKit
         exit(failures == 0 ? 0 : 1)
     }
     private static var noise = (0..<960).map { _ in Float(0) }, brown: Float = 0
+    private static var musicFrame = 0
     private static func demo() {
         for i in 0..<480 { let white = Float.random(in: -0.4...0.4); brown = brown * 0.97 + white * 0.12; noise[i * 2] = brown + white * 0.05; noise[i * 2 + 1] = brown * 0.8 - white * 0.05 }
+        if ProcessInfo.processInfo.arguments.contains("--music") { // A minor at 124 BPM, or one note with --note.
+            let single = ProcessInfo.processInfo.arguments.contains("--note"), notes = single ? [221.0] : [110.0, 220, 261.63, 329.63]
+            for i in 0..<480 {
+                let time = Double(musicFrame) / 48000, beat = (time * 124 / 60).truncatingRemainder(dividingBy: 1); musicFrame += 1
+                var value = notes.reduce(0) { $0 + sin(2 * .pi * $1 * time) * 0.08 }
+                if !single { value += sin(2 * .pi * 55 * time) * 0.4 * exp(-beat * 9) }
+                noise[i * 2] = Float(value) + noise[i * 2] * (single ? 0 : Float(0.3 * exp(-beat * 12))); noise[i * 2 + 1] = Float(value * 0.9) + noise[i * 2 + 1] * (single ? 0 : 0.1)
+            }
+        }
         AppState.shared.spectrumCapture.write(bus: .A1, buffer: noise, frames: 480, sampleRate: 48000)
         let state = AppState.shared
         // Every bus gets the same noise at its own level.

@@ -21,12 +21,12 @@ struct MetersView: View {
     }
 
     var body: some View {
-        DialogFrame(title: L10n.text("メーター"), subtitle: "\(bus.name) · \(appState.outputDevice(bus)?.name ?? L10n.text("未使用"))", width: 1000, height: 680, accessory: {
+        DialogFrame(title: L10n.text("メーター"), subtitle: "\(bus.name) · \(appState.outputDevice(bus)?.name ?? L10n.text("未使用"))", width: 1000, height: 730, accessory: {
             VMSegmented(L10n.text("バス"), selection: Binding(get: { bus }, set: { DialogCenter.shared.replaceTop(with: .meters($0)) }), options: appState.visibleBuses.map { ($0, $0.name) }, height: 21, fontSize: 10.5)
                 .frame(width: CGFloat(appState.visibleBuses.count) * 34)
         }) {
             GeometryReader { area in
-                let gap: CGFloat = 10, width = area.size.width - 24, height = area.size.height - 24 - gap - (showsSpectrumSettings ? 46 : 0)
+                let gap: CGFloat = 10, width = area.size.width - 24, height = area.size.height - 24 - gap * 2 - 58 - (showsSpectrumSettings ? 46 : 0)
                 VStack(spacing: gap) {
                     HStack(spacing: gap) {
                         vu.frame(width: (width - gap) * 0.60)
@@ -37,6 +37,8 @@ struct MetersView: View {
                         stereo.frame(width: (width - 206 - gap * 2) * 0.40)
                         spectrum
                     }.frame(height: height * 0.55)
+                    Readout<MusicReadout>(feed: feed, skin: VMTheme.skin) { $0.reset = { [weak feed] in feed?.session?.resetMusic() }; $0.toolTip = L10n.text("テンポとキーは約5秒の音楽から推定します。チューナーは単音に反応します（A4 = 440 Hz）。クリックで測り直し") }
+                        .frame(height: 58).clipShape(VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
                     if showsSpectrumSettings { SpectrumControls(model: feed.spectrum).frame(height: 36) }
                 }.padding(12)
             }

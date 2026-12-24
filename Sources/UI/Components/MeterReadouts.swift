@@ -259,6 +259,62 @@ final class StereoReadout: ReadoutView {
     }
 }
 
+// MARK: - Tempo, key and tuner
+
+/// One row: tempo, key with the notes it is based on, and a tuner. Click: starts afresh.
+final class MusicReadout: ReadoutView {
+    var reset: (() -> Void)?
+    private var reading = MusicReading()
+    override func accept(_ frame: BusAnalysisFrame) { if let next = frame.music, next != reading { reading = next; needsDisplay = true } }
+    override func mouseDown(with event: NSEvent) { reset?() }
+
+    override func draw(_ dirty: NSRect) {
+        fill(bounds, NSColor(theme: VMTheme.display))
+        let w = bounds.width, h = bounds.height, middle = h / 2
+        // Tempo, and the two readings a listener might count instead.
+        text("BPM", 9, .bold, x: 14, y: h - 12)
+        text(reading.tempo.map { String(format: "%.1f", $0) } ?? "—", 24, .semibold, bright, x: 14, y: middle - 7, digits: true)
+        if let tempo = reading.tempo {
+            text(String(format: "×2  %.1f", tempo * 2), 10, x: 104, y: middle + 6, digits: true)
+            text(String(format: "½   %.1f", tempo / 2), 10, x: 104, y: middle - 9, digits: true)
+        }
+        // Key.
+        let keyX = w * 0.20
+        separator(keyX - 14)
+        text("KEY", 9, .bold, x: keyX, y: h - 12)
+        if let key = reading.key {
+            let end = keyX + text(MusicReading.noteNames[key] + (reading.isMinor ? " min" : " maj"), 22, .semibold, bright, x: keyX, y: middle - 7)
+            text(MusicReading.camelot(key: key, isMinor: reading.isMinor), 13, .semibold, low, x: end + 12, y: middle - 8, digits: true)
+        } else { text("—", 22, .semibold, bright, x: keyX, y: middle - 7) }
+        // The twelve notes as a keyboard-coloured row of columns.
+        let notesX = w * 0.36, cell = (w * 0.64 - notesX - 14) / 12, floor: CGFloat = 16
+        for (index, name) in MusicReading.noteNames.enumerated() {
+            let x = notesX + CGFloat(index) * cell, value = CGFloat(reading.chroma[index]), isRoot = index == reading.key
+            fill(CGRect(x: x + 1.5, y: floor, width: cell - 3, height: h - floor - 6), NSColor(theme: VMTheme.vuBackground))
+            fill(CGRect(x: x + 1.5, y: floor, width: cell - 3, height: (h - floor - 6) * value), isRoot ? low : ink.withAlphaComponent(0.75))
+            text(name, 8.5, isRoot ? .bold : .medium, isRoot ? bright : ink, x: x + cell / 2, y: 8, align: .centre)
+        }
+        // Tuner: the marker sits at the centre when the note is in tune.
+        let tunerX = w * 0.64 + 14
+        separator(tunerX - 14)
+        text("TUNER", 9, .bold, x: tunerX, y: h - 12)
+        let left = tunerX + 92, width = w - left - 74, scaleY = middle - 6
+        for cents in stride(from: -50, through: 50, by: 10) {
+            let x = left + width * CGFloat(cents + 50) / 100, tall: CGFloat = cents == 0 ? 16 : 8
+            fill(CGRect(x: x - 0.5, y: scaleY - tall / 2, width: 1, height: tall), cents == 0 ? bright : grid.withAlphaComponent(max(0.4, grid.alphaComponent)))
+        }
+        for (label, position) in [("−50", CGFloat(0)), ("0", 0.5), ("+50", 1)] { text(label, 8, x: left + width * position, y: scaleY + 17, align: .centre, digits: true) }
+        if let pitch = reading.pitch {
+            let note = MusicReading.note(pitch), inTune = abs(note.cents) < 5
+            text("\(MusicReading.noteNames[note.pitchClass])\(note.octave)", 22, .semibold, inTune ? low : bright, x: tunerX, y: middle - 7)
+            fill(CGRect(x: left + width * CGFloat(note.cents + 50) / 100 - 2, y: scaleY - 11, width: 4, height: 22), inTune ? low : mid)
+            text(String(format: "%+.0f ct", note.cents).replacingOccurrences(of: "-", with: "−"), 12, .semibold, inTune ? low : bright, x: w - 12, y: middle + 3, align: .right, digits: true)
+            text(String(format: "%.1f Hz", pitch), 10, x: w - 12, y: middle - 12, align: .right, digits: true)
+        } else { text("—", 22, .semibold, bright, x: tunerX, y: middle - 7) }
+    }
+    private func separator(_ x: CGFloat) { fill(CGRect(x: x, y: 8, width: 1, height: bounds.height - 16), grid) }
+}
+
 // MARK: - VU pair
 
 /// Left and right VU meters side by side, in one housing.

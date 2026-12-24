@@ -7,7 +7,8 @@ struct BusAnalysisModules: OptionSet, Hashable, Sendable {
     static let loudness = BusAnalysisModules(rawValue: 4)
     static let stereo = BusAnalysisModules(rawValue: 8)
     static let spectrum = BusAnalysisModules(rawValue: 16)
-    static let all: BusAnalysisModules = [.vu, .levels, .loudness, .stereo, .spectrum]
+    static let music = BusAnalysisModules(rawValue: 32)
+    static let all: BusAnalysisModules = [.vu, .levels, .loudness, .stereo, .spectrum, .music]
 }
 
 struct SpectrumModuleConfiguration: Equatable, Sendable {
@@ -47,6 +48,7 @@ struct BusAnalysisFrame: Equatable, @unchecked Sendable {
     var stereo: StereoImageReading?
     /// 256 values in dB on a logarithmic 20 Hz–20 kHz axis, as SpectrumFFT.display returns them.
     var spectrum: [Float]?
+    var music: MusicReading?
 }
 
 /// Runs the requested modules over consecutive blocks. Synchronous, without queue or timer,
@@ -59,6 +61,7 @@ final class BusAnalysisProcessor {
     private var loudness: LoudnessMeter?
     private var stereo: StereoImageAnalyzer?
     private var spectrum: SpectrumTracker?
+    private var music: MusicAnalyzer?
     private lazy var ownBlock = AnalysisBlock()
 
     init(configuration: BusAnalysisConfiguration, sampleRate: Double) {
@@ -79,6 +82,7 @@ final class BusAnalysisProcessor {
         update(&levels, .levels, make: { ScaledMeter(configuration: new.levels, sampleRate: sampleRate) }, change: { $0.configuration = new.levels })
         update(&loudness, .loudness, make: { LoudnessMeter(configuration: new.loudness, sampleRate: sampleRate) }, change: { $0.configuration = new.loudness })
         update(&stereo, .stereo, make: { StereoImageAnalyzer(configuration: new.stereo, sampleRate: sampleRate) }, change: { $0.configuration = new.stereo })
+        update(&music, .music, make: { MusicAnalyzer(sampleRate: sampleRate) }, change: { _ in })
         if spectrum?.configuration != new.spectrum || !new.modules.contains(.spectrum) {
             spectrum = new.modules.contains(.spectrum) ? SpectrumTracker(configuration: new.spectrum) : nil
         }
@@ -92,6 +96,7 @@ final class BusAnalysisProcessor {
         loudness?.prepare(sampleRate: sampleRate)
         stereo?.prepare(sampleRate: sampleRate)
         spectrum?.reset()
+        music?.prepare(sampleRate: sampleRate)
     }
 
     func process(_ block: AnalysisBlock) {
@@ -100,6 +105,7 @@ final class BusAnalysisProcessor {
         loudness?.process(left: block.left, right: block.right, frames: block.frames)
         stereo?.process(left: block.left, right: block.right, frames: block.frames)
         spectrum?.append(block.interleaved, frames: block.frames)
+        music?.process(left: block.left, right: block.right, frames: block.frames)
     }
     /// Any amount of interleaved stereo audio, NaN and Inf included.
     func process(interleaved: UnsafePointer<Float>, frames: Int) {
@@ -118,17 +124,19 @@ final class BusAnalysisProcessor {
         levels?.process(left: silence.left, right: silence.right, frames: silence.frames)
         stereo?.process(left: silence.left, right: silence.right, frames: silence.frames)
         spectrum?.append(silence.interleaved, frames: silence.frames)
+        music?.process(left: silence.left, right: silence.right, frames: silence.frames)
     }
     fileprivate func beginIdle() { loudness?.prepare(sampleRate: sampleRate) }
 
     func resetLoudness() { loudness?.reset() }
     func setLoudnessPaused(_ paused: Bool) { loudness?.isPaused = paused }
     func resetPeaks() { levels?.resetPeaks() }
+    func resetMusic() { music?.reset() }
 
     /// The current readings. `elapsed` is the time since the previous frame (spectrum averaging only).
     func frame(bus: BusID, elapsed: Double) -> BusAnalysisFrame {
         BusAnalysisFrame(bus: bus, sampleRate: sampleRate, isReceiving: true, vu: vu?.reading, levels: levels?.reading,
-                         loudness: loudness?.reading, stereo: stereo?.reading, spectrum: spectrum?.frame(sampleRate: sampleRate, elapsed: elapsed))
+                         loudness: loudness?.reading, stereo: stereo?.reading, spectrum: spectrum?.frame(sampleRate: sampleRate, elapsed: elapsed), music: music?.reading)
     }
 }
 
@@ -213,6 +221,8 @@ final class BusAnalysisSession: @unchecked Sendable {
     func setLoudnessPaused(_ paused: Bool) { analyzer.perform(id) { $0.setLoudnessPaused(paused) } }
     /// Clears peak-hold marks, maxima and clip counters of the level meters.
     func resetPeaks() { analyzer.perform(id) { $0.resetPeaks() } }
+    /// Tempo and key start afresh, for the next piece.
+    func resetMusic() { analyzer.perform(id) { $0.resetMusic() } }
     /// After this returns, no further frame becomes available. Repeated calls do nothing.
     func stop() { mailbox.close(); analyzer.stop(id) }
 }

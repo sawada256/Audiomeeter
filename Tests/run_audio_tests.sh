@@ -18,7 +18,7 @@ ANALYSIS=($E/SpectrumAnalysis.swift $E/BusAnalysisTap.swift)
 ENGINE=("${DSP[@]}" "${ANALYSIS[@]}" $E/Resampler.swift $E/AudioBufferIO.swift $E/AudioDeviceManager.swift $E/AudioDeviceIO.swift $E/AudioRecorderPlayer.swift $E/PlaybackStreamer.swift $E/DAWDuplexTransport.swift $E/LatencyCompensation.swift $E/PluginInserts.swift $E/SidechainRouting.swift $E/AudiomeeterEngine.swift $E/EngineDiagnostics.swift)
 HAL=(-Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -framework Accelerate)
 
-TESTS=(localization desktop-controls media-capture pad-spectrum parametric-eq dsp-review bus-analysis playback drift resampler-quality driver-trim hal-trim driver-duplex driver-on-demand virtual-device-publisher
+TESTS=(localization desktop-controls media-capture pad-spectrum parametric-eq dsp-review bus-analysis music playback drift resampler-quality driver-trim hal-trim driver-duplex driver-on-demand virtual-device-publisher
        mixer-latency bus-processing bus-routing sidechain-routing part-routing engine-review midi-mapping macro-script hal-duplex)
 TIMED=(regression recorder-lifecycle plugin-worker plugin-load worker-bridge plugin-worker-lifecycle realtime-safety low-latency-hal installed-plugin-soak)
 
@@ -34,7 +34,8 @@ run_test() {
     parametric-eq) swiftc -O "${SWIFT_FLAGS[@]}" "${L10N[@]}" "${DSP[@]}" Tests/ParametricEQTests.swift -o "$bin"; "$bin" ;;
     dsp-review) swiftc -O "${SWIFT_FLAGS[@]}" "${L10N[@]}" "${DSP[@]}" Tests/DSPReviewTests.swift -o "$bin"; "$bin" ;;
     bus-analysis) # "$bin --benchmark" prints the CPU cost per bus.
-        swiftc -O "${SWIFT_FLAGS[@]}" "${L10N[@]}" $E/AudioTypes.swift $E/RingBuffer.swift "${ANALYSIS[@]}" $E/VUBallistics.swift $E/ScaledMeter.swift $E/LoudnessMeter.swift $E/StereoImageAnalyzer.swift $E/BusAnalyzer.swift Tests/BusAnalysisTests.swift -o "$bin"; "$bin" ;;
+        swiftc -O "${SWIFT_FLAGS[@]}" "${L10N[@]}" $E/AudioTypes.swift $E/RingBuffer.swift "${ANALYSIS[@]}" $E/VUBallistics.swift $E/ScaledMeter.swift $E/LoudnessMeter.swift $E/StereoImageAnalyzer.swift $E/MusicAnalyzer.swift $E/BusAnalyzer.swift Tests/BusAnalysisTests.swift -o "$bin"; "$bin" ;;
+    music) swiftc -O $E/MusicAnalyzer.swift Tests/MusicAnalyzerTests.swift -o "$bin"; "$bin" ;;
     playback) swiftc "${L10N[@]}" "${SWIFT_FLAGS[@]}" $E/RingBuffer.swift Tests/PlaybackBufferTests.swift -o "$bin"; "$bin" ;;
     drift) swiftc "${L10N[@]}" -O "${SWIFT_FLAGS[@]}" $E/RingBuffer.swift $E/Resampler.swift Tests/LongRunClockDriftTests.swift -o "$bin"; "$bin" ;;
     resampler-quality) swiftc -O "${SWIFT_FLAGS[@]}" "${L10N[@]}" $E/RingBuffer.swift $E/Resampler.swift Tests/ResamplerQualityTests.swift -o "$bin"; "$bin" ;;
