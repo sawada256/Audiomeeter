@@ -17,7 +17,20 @@ public final class AdaptiveResampler {
     private var outputFrameRemainder: Double = 0.0
     private var inputFrameRemainder: Double = 0.0
     private var sourcePosition: Double = 0
-    private let history = UnsafeMutablePointer<Float>.allocate(capacity: 8)
+
+    // Band-limited interpolation: a Kaiser-windowed sinc, `taps` source frames wide,
+    // tabulated at `phases` fractional offsets (plus one, so neighbouring rows can be
+    // interpolated linearly). `work` holds the kept history followed by the current
+    // source block, so the kernel needs no boundary handling in the normal case.
+    static let maximumSourceFrames = 8192
+    private static let phases = 256
+    private static let maximumHistory = 192
+    private var taps = 32
+    private var historyFrames = 40
+    private var table: UnsafeMutablePointer<Float>
+    private let work = UnsafeMutablePointer<Float>.allocate(capacity: (maximumHistory + maximumSourceFrames) * 2)
+    /// Delay of the conversion itself, in source frames (half the kernel).
+    public var latencySourceFrames: Int { taps / 2 }
     /// Current drift correction in parts per million (diagnostics; written by the IO thread).
     private let correctionBits = vm_counter_create()!
     public var correctionPPM: Double { Double(bitPattern: vm_counter_load(correctionBits)) }
@@ -29,12 +42,49 @@ public final class AdaptiveResampler {
         self.targetSampleRate = max(targetRate, 8000.0)
         self.nominalRatio = self.targetSampleRate / self.sourceSampleRate
         self.currentRatio = self.nominalRatio
-        history.initialize(repeating: 0, count: 8)
-
+        work.initialize(repeating: 0, count: (Self.maximumHistory + Self.maximumSourceFrames) * 2)
+        table = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+        buildKernel()
     }
 
-    deinit { history.deallocate(); vm_counter_destroy(correctionBits) }
+    deinit { work.deallocate(); table.deallocate(); vm_counter_destroy(correctionBits) }
 
+    /// Allocates the kernel table for the nominal ratio. Not for the IO thread.
+    private func buildKernel() {
+        // Converting down, the pass band ends at the target's Nyquist frequency, so the
+        // same number of zero crossings needs proportionally more source frames.
+        let wanted = nominalRatio >= 1 ? 32.0 : min(128.0, 32.0 / nominalRatio)
+        taps = max(32, min(128, Int((wanted / 4).rounded(.up)) * 4))
+        // History also covers the phase carried between blocks (up to one output step).
+        historyFrames = min(Self.maximumHistory, taps + min(62, Int((1.006 / nominalRatio).rounded(.up)) + 2))
+        // -6 dB point as a fraction of the source Nyquist frequency. With 32 taps and
+        // beta 9 the transition band is about 0.37 Nyquist wide, centred here.
+        let cutoff = min(1.0, nominalRatio) * 0.94, beta = 9.0
+        func besselI0(_ x: Double) -> Double {
+            var sum = 1.0, term = 1.0
+            for k in 1..<40 { let factor = x / (2 * Double(k)); term *= factor * factor; sum += term }
+            return sum
+        }
+        let half = taps / 2, window0 = besselI0(beta)
+        func coefficient(_ tap: Int, _ fraction: Double) -> Double {
+            // Offset of this source frame from the interpolation point.
+            let x = Double(tap - half + 1) - fraction
+            let position = x / Double(half)
+            let window = abs(position) < 1 ? besselI0(beta * (1 - position * position).squareRoot()) / window0 : 0
+            return (x == 0 ? cutoff : sin(Double.pi * cutoff * x) / (Double.pi * x)) * window
+        }
+        table.deallocate()
+        table = UnsafeMutablePointer<Float>.allocate(capacity: (Self.phases + 1) * taps)
+        for phase in 0...Self.phases {
+            let fraction = Double(phase) / Double(Self.phases)
+            var sum = 0.0
+            for tap in 0..<taps { sum += coefficient(tap, fraction) }
+            // Each row sums to 1, so DC passes unchanged at every phase.
+            for tap in 0..<taps { table[phase * taps + tap] = Float(coefficient(tap, fraction) / sum) }
+        }
+    }
+
+    /// Not for the IO thread: a changed ratio rebuilds the kernel table.
     public func updateRates(sourceRate: Double, targetRate: Double) {
         if abs(sourceSampleRate - sourceRate) > 1.0 || abs(targetSampleRate - targetRate) > 1.0 {
             sourceSampleRate = max(sourceRate, 8000.0)
@@ -46,7 +96,8 @@ public final class AdaptiveResampler {
             outputFrameRemainder = 0.0
             inputFrameRemainder = 0.0
             sourcePosition = 0
-            history.update(repeating: 0, count: 8)
+            work.update(repeating: 0, count: Self.maximumHistory * 2)
+            buildKernel()
         }
     }
 
@@ -88,8 +139,14 @@ public final class AdaptiveResampler {
         return frames
     }
 
-    /// Resample stereo interleaved samples from input to output using high-precision fractional cubic Hermite interpolation
-    /// This allows continuously variable micro-ratio without allocating a converter!
+    /// Resample stereo interleaved samples with band-limited (windowed-sinc) interpolation
+    /// at a continuously variable ratio, without allocating.
+    ///
+    /// The 4-point cubic Hermite kernel used before has a response that depends on the
+    /// fractional position (0 dB on a sample, -2.5 dB at 15 kHz halfway between two) and
+    /// almost no image rejection. Every independently clocked device runs slightly off
+    /// its nominal ratio, so that fraction sweeps all the time: see the commit message
+    /// and Tests/ResamplerQualityTests.swift for the measured effect.
     @discardableResult
     public func resample(
         source: UnsafePointer<Float>,
@@ -98,35 +155,47 @@ public final class AdaptiveResampler {
         targetFrames: Int
     ) -> Int {
         if sourceFrames <= 0 || targetFrames <= 0 { return 0 }
-
-        // Keep phase and the preceding samples across callbacks. A two-frame
-        // causal delay supplies the Hermite lookahead without boundary clamping.
+        let frames = min(sourceFrames, Self.maximumSourceFrames)
+        // work = kept history, then this block: work frame = source frame + historyFrames.
+        memcpy(work.advanced(by: historyFrames * 2), source, frames * 2 * MemoryLayout<Float>.size)
+        let available = historyFrames + frames
+        let half = taps / 2, phases = Self.phases
         let step = 1.0 / currentRatio
-        func sample(_ frame: Int, _ channel: Int) -> Float {
-            if frame < 0 { return history[max(0, min(3, frame + 4)) * 2 + channel] }
-            return source[min(sourceFrames - 1, frame) * 2 + channel]
-        }
+        var position = sourcePosition
         for i in 0..<targetFrames {
-            let position = sourcePosition - 2
-            let index = Int(floor(position))
-            let fraction = Float(position - Double(index))
-            for channel in 0..<2 {
-                let y0 = sample(index - 1, channel)
-                let y1 = sample(index, channel)
-                let y2 = sample(index + 1, channel)
-                let y3 = sample(index + 2, channel)
-                let c1 = 0.5 * (y2 - y0)
-                let c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3
-                let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
-                destination[i * 2 + channel] = ((c3 * fraction + c2) * fraction + c1) * fraction + y1
+            // The kernel is centred half its width behind the read position; that causal
+            // delay supplies the look-ahead.
+            let centre = position - Double(half)
+            let whole = floor(centre)
+            let scaled = (centre - whole) * Double(phases)
+            let phase = min(phases - 1, Int(scaled))
+            let blend = Float(scaled - Double(phase))
+            let first = Int(whole) - half + 1 + historyFrames
+            let c0 = table.advanced(by: phase * taps), c1 = c0.advanced(by: taps)
+            var l0: Float = 0, r0: Float = 0, l1: Float = 0, r1: Float = 0
+            if first >= 0 && first + taps <= available {
+                let x = work.advanced(by: first * 2)
+                for tap in 0..<taps {
+                    let left = x[tap * 2], right = x[tap * 2 + 1]
+                    l0 += left * c0[tap]; r0 += right * c0[tap]
+                    l1 += left * c1[tap]; r1 += right * c1[tap]
+                }
+            } else {
+                // Only when a caller passes frame counts that do not follow
+                // outputFrameCount/inputFrameCount: hold the nearest frame.
+                for tap in 0..<taps {
+                    let frame = max(0, min(available - 1, first + tap))
+                    let left = work[frame * 2], right = work[frame * 2 + 1]
+                    l0 += left * c0[tap]; r0 += right * c0[tap]
+                    l1 += left * c1[tap]; r1 += right * c1[tap]
+                }
             }
-            sourcePosition += step
+            destination[i * 2] = l0 + (l1 - l0) * blend
+            destination[i * 2 + 1] = r0 + (r1 - r0) * blend
+            position += step
         }
-        sourcePosition -= Double(sourceFrames)
-        // Copy forward so a source block shorter than four frames also works.
-        for frame in 0..<4 {
-            for channel in 0..<2 { history[frame * 2 + channel] = sample(sourceFrames - 4 + frame, channel) }
-        }
+        sourcePosition = position - Double(frames)
+        memmove(work, work.advanced(by: frames * 2), historyFrames * 2 * MemoryLayout<Float>.size)
         return targetFrames
     }
 }
