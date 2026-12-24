@@ -289,7 +289,7 @@ private extension ChannelsPage {
                     Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.system(size: 11))
                     Text(size.title).font(VMTheme.font(12, .bold))
                 }.foregroundStyle(VMTheme.textPrimary)
-                Text(size.detail).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary).multilineTextAlignment(.leading)
+                Text(size.detail).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary).multilineTextAlignment(.leading).lineLimit(2, reservesSpace: true)
             }
             .padding(8).frame(maxWidth: .infinity, alignment: .topLeading).background(VMTheme.panelBackground, in: VMTheme.shape)
             .overlay(VMTheme.shape.strokeBorder(selected ? VMTheme.textAccent : VMTheme.panelBorder, lineWidth: selected ? 2 : 1)).contentShape(Rectangle())

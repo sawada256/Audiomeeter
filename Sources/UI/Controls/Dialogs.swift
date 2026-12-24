@@ -113,6 +113,7 @@ private struct DialogBackdrop: NSViewRepresentable {
                 // Esc first cancels what is being typed or recorded.
                 if let text = self.window?.firstResponder as? NSTextView {
                     if text.hasMarkedText() { return event }
+                    NotificationCenter.default.post(name: .vmCancelEditing, object: nil)
                     self.window?.makeFirstResponder(nil); return nil
                 }
                 if let recorder = self.window?.firstResponder as? ShortcutRecorder.RecorderButton, recorder.recording { return event }

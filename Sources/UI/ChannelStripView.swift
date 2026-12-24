@@ -54,7 +54,7 @@ struct ChannelStripView: View {
         return presets[slot] != nil
     }
     private func tone(_ title: String, _ value: Float, _ set: @escaping (Float) -> Void) -> some View {
-        RotaryKnobView(title: title, value: Binding(get: { value }, set: set), range: -12...12, unit: "dB", isDB: true)
+        RotaryKnobView(title: title, value: Binding(get: { value }, set: set), range: -12...12, unit: "dB", isDB: true, diameter: layout.stripWidth < 130 ? 28 : 32, showsUnit: layout.stripWidth >= 130)
     }
     private var virtualTone: some View {
         VStack(spacing: 6) {
@@ -114,7 +114,7 @@ struct InsertKey: View {
         let count = (appState.insertConfigs[target] ?? []).count
         DualActionButton(title: "INSERT · \(count)", isActive: count > 0 && appState.insertChainIsEnabled(target),
                          onLeftClick: { count == 0 ? DialogCenter.shared.show(.inserts(target)) : appState.toggleInsertChain(target) },
-                         onRightClick: { DialogCenter.shared.show(.inserts(target)) }, fontSize: 9)
+                         onRightClick: { DialogCenter.shared.show(.inserts(target)) }, fontSize: 9, tip: L10n.text(count == 0 ? "クリック: エフェクトを追加" : "左クリック: ON/OFF、右クリック: 編集"))
             .frame(height: 20)
     }
 }

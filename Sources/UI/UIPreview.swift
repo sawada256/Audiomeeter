@@ -140,9 +140,9 @@ import AppKit
     private static func checkDialogs(_ window: NSWindow) async {
         let center = DialogCenter.shared, state = AppState.shared
         func settle() async { try? await Task.sleep(nanoseconds: 250_000_000) }
-        func click(_ point: NSPoint, _ down: NSEvent.EventType = .leftMouseDown, _ up: NSEvent.EventType = .leftMouseUp) {
+        func click(_ point: NSPoint, count: Int = 1, _ down: NSEvent.EventType = .leftMouseDown, _ up: NSEvent.EventType = .leftMouseUp) {
             for type in [down, up] {
-                if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { window.sendEvent(event) }
+                if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1) { window.sendEvent(event) }
             }
         }
         func escape() {
@@ -171,6 +171,23 @@ import AppKit
         check("inserts under picker: second click closes it", center.stack.isEmpty)
         state.audioError = "test"; await settle(); click(title(100)); click(outside); await settle()
         check("error: click outside closes it", state.audioError == nil)
+        // A number being typed: Esc drops it and leaves the dialog open, Return applies it.
+        show("limiter"); await settle()
+        for (key, code, expected) in [("\u{1b}", UInt16(53), Float(0)), ("\r", 36, -3)] {
+            state.setLimiterValues(bus: .A1, threshold: -1, ceiling: 0); await settle()
+            var boxes: [DragSurface.Surface] = []
+            func collect(_ view: NSView) { if let box = view as? DragSurface.Surface { boxes.append(box) }; view.subviews.forEach(collect) }
+            if let content = window.contentView { collect(content) }
+            guard let box = boxes.last(where: { $0.accessibilityLabel()?.localizedCaseInsensitiveContains("ceiling") == true && $0.bounds.height < 40 }) else { check("ceiling box found (\(boxes.compactMap { $0.accessibilityLabel() }))", false); break }
+            let centre = box.convert(NSPoint(x: box.bounds.midX, y: box.bounds.midY), to: nil)
+            click(centre); click(centre, count: 2); await settle()
+            let editor = window.firstResponder as? NSTextView
+            editor?.selectAll(nil); editor?.insertText("-3", replacementRange: NSRange(location: NSNotFound, length: 0)); await settle()
+            for type in [NSEvent.EventType.keyDown, .keyUp] { if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code) { NSApp.sendEvent(event) } }
+            await settle()
+            check("typed number, \(code == 53 ? "Esc" : "Return"): ceiling \(state.buses[.A1]!.limiterCeilingDB ?? 0)", editor != nil && state.buses[.A1]!.limiterCeilingDB == expected && center.stack.count == 1)
+        }
+        center.close(); await settle()
         check("mixer behind the dialogs unchanged", state.strips[.hardware1]?.gainDB == gain?.gainDB && state.strips[.hardware1]?.routing.a1 == gain?.routing.a1)
         // Meters: captured while shown, nothing left running once hidden.
         let analyzer = state.busAnalyzer, saved = MeterPreferences.shared.showsStripVU

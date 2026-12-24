@@ -162,6 +162,7 @@ struct DeviceMenu: View {
 
 /// L/R physical channel choice for one multi-channel device.
 struct ChannelPairMenu: View {
+    let name: String
     let count: Int
     let left: Int, right: Int
     /// `true` = left.
@@ -181,6 +182,8 @@ struct ChannelPairMenu: View {
         } label: {
             VMMenuLabel(text: left == right ? "CH \(left + 1) (mono)" : "CH \(left + 1) / \(right + 1)", font: VMTheme.font(9.5, .semibold, digits: true), height: height)
         }
+        .accessibilityLabel(L10n.text("{0} の出力チャンネル", [name]))
+        .accessibilityValue(left == right ? "\(left + 1)" : "\(left + 1), \(right + 1)")
         .help(L10n.text("このバスの音を出す左右の物理チャンネル。同じチャンネルを選ぶとモノラルに合成します"))
     }
     @ViewBuilder private func row(_ text: String, _ selected: Bool) -> some View {

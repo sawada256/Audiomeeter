@@ -47,7 +47,7 @@ struct EQWindowView: View {
                 EQBandControls(editor: editor)
             }
         }
-        .onAppear { if editor.bands(.stereo).contains(where: { $0.usesGain && abs($0.gainDB) > Float(range) }) { range = 24 } }
+        .onAppear { if EQLayer.allCases.flatMap({ editor.bands($0) }).contains(where: { $0.usesGain && abs($0.gainDB) > Float(range) }) { range = 24 } }
         .onChange(of: appState.buses[bus]) { _, _ in editor.adoptExternal() }
         .onDisappear { editor.finish() }
     }

@@ -27,8 +27,16 @@ import AppKit
 class ReadoutView: NSView {
     var skin = AppSkin.console { didSet { if skin != oldValue { needsDisplay = true } } }
     func accept(_ frame: BusAnalysisFrame) {}
+    /// Spoken name and current reading.
+    var name: String { "" }
+    var summary: String { "" }
+    var reset: (() -> Void)?
+    override func mouseDown(with event: NSEvent) { reset?() }
+    override func accessibilityLabel() -> String? { name }
+    override func accessibilityValue() -> Any? { summary }
+    override func accessibilityPerformPress() -> Bool { guard let reset else { return false }; reset(); return true }
     override var isOpaque: Bool { true }
-    override required init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; layerContentsRedrawPolicy = .onSetNeedsDisplay }
+    override required init(frame: NSRect) { super.init(frame: frame); setAccessibilityElement(true); setAccessibilityRole(.staticText); wantsLayer = true; layerContentsRedrawPolicy = .onSetNeedsDisplay }
     required init?(coder: NSCoder) { fatalError() }
     override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); needsDisplay = true }
 
@@ -60,10 +68,10 @@ struct Readout<Meter: ReadoutView>: NSViewRepresentable {
 
 /// Large stereo peak + RMS meter with its scale. Click: clears maxima and clip counters.
 final class LevelReadout: ReadoutView {
-    var reset: (() -> Void)?
     private var reading = ScaledMeterReading()
+    override var name: String { L10n.text("レベル") }
+    override var summary: String { "L \(Self.number(reading.left.peakDB)) / \(Self.number(reading.left.rmsDB)) dBFS, R \(Self.number(reading.right.peakDB)) / \(Self.number(reading.right.rmsDB)) dBFS (Peak / RMS)" }
     override func accept(_ frame: BusAnalysisFrame) { if let next = frame.levels, next != reading { reading = next; needsDisplay = true } }
-    override func mouseDown(with event: NSEvent) { reset?() }
 
     /// IEC 60268-18 style scale: the top 20 dB get half the height.
     static func fraction(_ db: Float) -> CGFloat {
@@ -80,10 +88,12 @@ final class LevelReadout: ReadoutView {
         let area = CGRect(x: 0, y: 34, width: bounds.width, height: max(20, bounds.height - 34 - 34)), centre = bounds.midX
         func y(_ db: Float) -> CGFloat { area.minY + Self.fraction(db) * area.height }
         let bar = min(44, (bounds.width - 58) / 2), leftX = centre - 17 - bar, rightX = centre + 17
+        var lastLabel = CGFloat.infinity
         for db in [3, 0, -3, -6, -9, -12, -15, -18, -20, -24, -30, -40, -50, -60] as [Float] {
             let major = [0, -6, -12, -20, -30, -40, -50, -60].contains(db)
             fill(CGRect(x: leftX, y: y(db), width: rightX + bar - leftX, height: 0.5), grid)
-            if major { text(db == 0 ? "0" : "\(Int(-db))", 9, .medium, db == 0 ? bright : ink, x: centre, y: min(area.maxY - 4, max(area.minY + 4, y(db))), align: .centre, digits: true) }
+            let labelY = min(area.maxY - 4, max(area.minY + 4, y(db)))
+            if major, lastLabel - labelY >= 10 { lastLabel = labelY; text(db == 0 ? "0" : "\(Int(-db))", 9, .medium, db == 0 ? bright : ink, x: centre, y: labelY, align: .centre, digits: true) }
         }
         for (channel, x, name) in [(reading.left, leftX, "L"), (reading.right, rightX, "R")] {
             fill(CGRect(x: x, y: area.minY, width: bar, height: area.height), NSColor(theme: VMTheme.vuBackground))
@@ -161,7 +171,7 @@ final class LoudnessReadout: ReadoutView {
             }
             y -= 12
         }
-        for offset in stride(from: Float(-18), through: 9, by: 3) { text(offset == 0 ? "0" : String(format: "%+.0f", offset).replacingOccurrences(of: "-", with: "−"), 8, .medium, offset == 0 ? bright : ink, x: x(target + offset), y: y + 4, align: .centre, digits: true) }
+        for offset in stride(from: Float(-18), through: 9, by: width < 225 ? 6 : 3) { text(offset == 0 ? "0" : String(format: "%+.0f", offset).replacingOccurrences(of: "-", with: "−"), 8, .medium, offset == 0 ? bright : ink, x: x(target + offset), y: y + 4, align: .centre, digits: true) }
         fill(CGRect(x: x(target) - 0.5, y: y + 10, width: 1, height: 24), bright)
         // Short-term over the last minute.
         let plot = CGRect(x: left, y: 8, width: width, height: max(0, y - 16))
@@ -263,10 +273,15 @@ final class StereoReadout: ReadoutView {
 
 /// One row: tempo, key with the notes it is based on, and a tuner. Click: starts afresh.
 final class MusicReadout: ReadoutView {
-    var reset: (() -> Void)?
     private var reading = MusicReading()
+    override var name: String { L10n.text("テンポ・キー・チューナー") }
+    override var summary: String {
+        var parts = [reading.tempo.map { String(format: "%.1f BPM", $0) } ?? "BPM —"]
+        parts.append(reading.key.map { MusicReading.noteNames[$0] + (reading.isMinor ? " min" : " maj") } ?? "KEY —")
+        if let pitch = reading.pitch { let note = MusicReading.note(pitch); parts.append("\(MusicReading.noteNames[note.pitchClass])\(note.octave) \(String(format: "%+.0f ct", note.cents))") }
+        return parts.joined(separator: ", ")
+    }
     override func accept(_ frame: BusAnalysisFrame) { if let next = frame.music, next != reading { reading = next; needsDisplay = true } }
-    override func mouseDown(with event: NSEvent) { reset?() }
 
     override func draw(_ dirty: NSRect) {
         fill(bounds, NSColor(theme: VMTheme.display))

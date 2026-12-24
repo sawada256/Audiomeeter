@@ -21,11 +21,10 @@ struct LowLatencySection: View {
 private struct LatencyBreakdown: View {
     @ObservedObject var appState: AppState
     @State private var paths: [LatencyPath] = []
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private struct Part { var title: String; var colour: Color; var value: KeyPath<LatencyPath, Double> }
     private var parts: [Part] {
-        [Part(title: L10n.text("入力デバイス"), colour: VMTheme.on, value: \.inputDevice),
+        [Part(title: L10n.text("入力デバイス"), colour: VMTheme.textSecondary, value: \.inputDevice),
          Part(title: L10n.text("デバイス間の受け渡し"), colour: VMTheme.ledBActive, value: \.link),
          Part(title: L10n.text("プラグインと補正"), colour: VMTheme.ledSoloActive, value: \.processing),
          Part(title: L10n.text("出力デバイス（A1）"), colour: VMTheme.ledAActive, value: \.outputDevice)]
@@ -51,7 +50,7 @@ private struct LatencyBreakdown: View {
                 }
             }
         }
-        .onAppear(perform: update).onReceive(timer) { _ in update() }
+        .task { while !Task.isCancelled { update(); try? await Task.sleep(nanoseconds: 1_000_000_000) } }
         .onChange(of: appState.lowLatencyEnabled) { update() }.onChange(of: appState.lowLatencyFrames) { update() }
     }
     private func update() { let next = appState.latencyPaths(); if next != paths { paths = next } }

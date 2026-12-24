@@ -73,7 +73,7 @@ struct BusStripView: View {
             DeviceVolumeBar(appState: appState, bus: busID).frame(height: 18)
             if layout.channelRow {
                 if let device, device.outChannels > 2 {
-                    ChannelPairMenu(count: device.outChannels, left: settings.leftChannel ?? settings.channelOffset ?? 0,
+                    ChannelPairMenu(name: busID.name, count: device.outChannels, left: settings.leftChannel ?? settings.channelOffset ?? 0,
                                     right: settings.rightChannel ?? min((settings.channelOffset ?? 0) + 1, device.outChannels - 1),
                                     set: { appState.setBusChannel(bus: busID, left: $0, channel: $1) }, setPair: { appState.setBusChannels(bus: busID, offset: $0) })
                         .disabled(appState.isStartingAudio)
@@ -118,7 +118,7 @@ struct BusStripView: View {
             VStack(spacing: 2) {
                 DualActionButton(title: "INSERT · \(slots.count)", isActive: !slots.isEmpty && appState.insertChainIsEnabled(.bus(busID)),
                                  onLeftClick: { slots.isEmpty ? DialogCenter.shared.show(.inserts(.bus(busID))) : appState.toggleInsertChain(.bus(busID)) },
-                                 onRightClick: { DialogCenter.shared.show(.inserts(.bus(busID))) }, fontSize: 8.5)
+                                 onRightClick: { DialogCenter.shared.show(.inserts(.bus(busID))) }, fontSize: 8.5, tip: L10n.text(slots.isEmpty ? "クリック: エフェクトを追加" : "左クリック: ON/OFF、右クリック: 編集"))
                     .frame(height: 20)
                 GeometryReader { viewport in
                     ScrollView(.vertical, showsIndicators: false) {
@@ -218,7 +218,7 @@ struct LimiterSettingsView: View {
     var body: some View {
         let threshold = settings.limiterThresholdDB ?? Self.defaultThreshold, ceiling = settings.limiterCeilingDB ?? 0
         DialogFrame(title: "LIMIT", subtitle: bus.name, width: 500, accessory: {
-            Button("Reset") { appState.setLimiterValues(bus: bus, threshold: Self.defaultThreshold, ceiling: 0) }.buttonStyle(.vm)
+            Button(L10n.text("リセット")) { appState.setLimiterValues(bus: bus, threshold: Self.defaultThreshold, ceiling: 0) }.buttonStyle(.vm)
             Toggle("ON", isOn: Binding(get: { settings.isLimiterEnabled ?? true }, set: { appState.setBusLimiter(bus: bus, enabled: $0) })).fixedSize()
         }) {
             VStack(alignment: .leading, spacing: 14) {
@@ -239,7 +239,7 @@ struct BusOrderSettingsView: View {
     @ObservedObject var appState: AppState
     var body: some View {
         DialogFrame(title: L10n.text("信号順序"), subtitle: L10n.text("全出力バス共通"), width: 520, accessory: {
-            Button("Reset") { appState.setBusEQPosition(.beforeLimiter) }.buttonStyle(.vm)
+            Button(L10n.text("リセット")) { appState.setBusEQPosition(.beforeLimiter) }.buttonStyle(.vm)
         }) {
             VStack(alignment: .leading, spacing: 14) {
                 SignalOrderEditor(appState: appState)

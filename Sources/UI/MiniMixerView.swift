@@ -44,7 +44,7 @@ struct MiniMixerView: View {
                 if options.fader || options.meter {
                     HStack(spacing: 7) {
                         HStack(spacing: 2) {
-                            Text(target.name).font(VMTheme.font(11, .bold))
+                            Text(target.name).font(VMTheme.font(11, .bold)).lineLimit(1).minimumScaleFactor(0.7)
                                 .frame(width: 26, alignment: .leading)
                             Image(systemName: "speaker.slash.fill")
                                 .font(.system(size: 9)).foregroundStyle(VMTheme.warning)

@@ -61,8 +61,8 @@ struct DragSurface: NSViewRepresentable {
         override func rightMouseDown(with event: NSEvent) { if let action = owner?.secondary { action() } else { super.rightMouseDown(with: event) } }
         override func scrollWheel(with event: NSEvent) {
             guard let owner, event.momentumPhase.isEmpty, event.scrollingDeltaY != 0 else { super.scrollWheel(with: event); return }
-            // Inside a scrolling dialog the wheel scrolls the page unless Option is held.
-            if enclosingScrollView != nil, !event.modifierFlags.contains(.option) { super.scrollWheel(with: event); return }
+            // Where there is something to scroll the wheel scrolls the page unless Option is held.
+            if let page = enclosingScrollView, let content = page.documentView, content.frame.height > page.contentView.bounds.height + 1, !event.modifierFlags.contains(.option) { super.scrollWheel(with: event); return }
             let ticks = event.hasPreciseScrollingDeltas ? Double(event.scrollingDeltaY) / 10 : Double(event.scrollingDeltaY)
             let controls = AppState.shared.desktopControls
             let reversed = (event.hasPreciseScrollingDeltas ? controls.reverseTrackpadScroll : controls.reverseMouseScroll) ?? true
@@ -159,12 +159,14 @@ public struct RotaryKnobView: View {
     var diameter: CGFloat
     /// false where a value box stands below the knob.
     var showsValue: Bool
+    /// false in narrow strips; assistive technology still gets the unit.
+    var showsUnit: Bool
     var ended: (() -> Void)?
     @Environment(\.isEnabled) private var enabled
 
-    public init(title: String, value: Binding<Float>, range: ClosedRange<Float>, defaultValue: Float = 0, unit: String = "", isDB: Bool = false, isLogarithmic: Bool = false, tint: Color? = nil, diameter: CGFloat = 32, showsValue: Bool = true, ended: (() -> Void)? = nil) {
+    public init(title: String, value: Binding<Float>, range: ClosedRange<Float>, defaultValue: Float = 0, unit: String = "", isDB: Bool = false, isLogarithmic: Bool = false, tint: Color? = nil, diameter: CGFloat = 32, showsValue: Bool = true, showsUnit: Bool = true, ended: (() -> Void)? = nil) {
         self.title = title; self._value = value; self.range = range; self.defaultValue = defaultValue
-        self.unit = unit; self.isDB = isDB; self.isLogarithmic = isLogarithmic; self.tint = tint; self.diameter = diameter; self.showsValue = showsValue; self.ended = ended
+        self.unit = unit; self.isDB = isDB; self.isLogarithmic = isLogarithmic; self.tint = tint; self.diameter = diameter; self.showsValue = showsValue; self.showsUnit = showsUnit; self.ended = ended
     }
     private var scale: ControlScale { ControlScale(range: Double(range.lowerBound)...Double(range.upperBound), logarithmic: isLogarithmic) }
     private func quantised(_ position: Double) -> Float {
@@ -181,13 +183,13 @@ public struct RotaryKnobView: View {
         let origin = scale.position(Double(defaultValue)), changed = value != defaultValue
         let colour = tint ?? VMTheme.p.on
         VStack(spacing: 2) {
-            Text(title).font(VMTheme.fontLabel).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(VMTheme.textSecondary)
+            Text(title).font(VMTheme.fontLabel).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(VMTheme.textSecondary).frame(height: 12)
             Canvas { context, size in Self.draw(&context, size, position: position, origin: origin, changed: changed, tint: colour) }
                 .frame(width: diameter, height: diameter)
-            if showsValue { Text(text).font(VMTheme.font(9, .semibold, digits: true)).lineLimit(1).minimumScaleFactor(0.75)
+            if showsValue { Text(showsUnit ? text : text.replacingOccurrences(of: " " + unit, with: "")).font(VMTheme.font(9, .semibold, digits: true)).lineLimit(1).minimumScaleFactor(0.75)
                 .foregroundStyle(changed ? VMTheme.textAccent : VMTheme.textPrimary).frame(height: 12) }
         }
-        .frame(minWidth: 34, maxWidth: 54)
+        .frame(minWidth: min(34, diameter), maxWidth: 54)
         .overlay(DragSurface(position: position, mode: .vertical, label: title, valueText: text, scrollStep: 0.01,
                              changed: { value = quantised($0) }, ended: ended, reset: { value = defaultValue }))
         .opacity(enabled ? 1 : 0.4)
@@ -239,6 +241,11 @@ public struct RotaryKnobView: View {
     }
 }
 
+extension Notification.Name {
+    /// Esc in a dialog: typed numbers are dropped before the field loses focus, which would apply them.
+    static let vmCancelEditing = Notification.Name("Audiomeeter.cancelEditing")
+}
+
 /// Number that can be dragged vertically or double-clicked and typed.
 struct VMValueBox: View {
     @Binding var value: Double
@@ -272,6 +279,8 @@ struct VMValueBox: View {
                 TextField("", text: $draft).textFieldStyle(.plain).multilineTextAlignment(.center).focused($focused)
                     .onSubmit(commit).onChange(of: focused) { _, now in if !now { commit() } }
                     .onAppear { focused = true }
+                    .onExitCommand { editing = false }
+                    .onReceive(NotificationCenter.default.publisher(for: .vmCancelEditing)) { _ in editing = false }
             } else {
                 Text(format(value)).lineLimit(1).minimumScaleFactor(0.7)
                     .overlay(DragSurface(position: scale.position(value), mode: .vertical, label: label, valueText: format(value), scrollStep: 0.01,

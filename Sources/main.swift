@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         window.center()
         window.title = "Audiomeeter for Mac (ARM64)"
-        window.minSize = NSSize(width: 1060, height: 640)
+        window.minSize = NSSize(width: 1060, height: 720)
         window.contentView = MixerHostingView(rootView: contentView)
         window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil)
@@ -63,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
 
-        appMenu.addItem(withTitle: L10n.text("About Audiomeeter"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.text("Audiomeeterについて"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         let licenses = appMenu.addItem(withTitle: L10n.text("ライセンスとソースコードについて"), action: #selector(showLicenses), keyEquivalent: "")
         licenses.target = self
         appMenu.addItem(NSMenuItem.separator())
@@ -71,16 +71,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let show = appMenu.addItem(withTitle: L10n.text("ミキサーを表示"), action: #selector(showMixer), keyEquivalent: "")
         show.target = self
 
-        let hideItem = appMenu.addItem(withTitle: L10n.text("Hide Audiomeeter"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideItem = appMenu.addItem(withTitle: L10n.text("Audiomeeterを隠す"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         hideItem.keyEquivalentModifierMask = [.command]
 
-        let hideOthersItem = appMenu.addItem(withTitle: L10n.text("Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        let hideOthersItem = appMenu.addItem(withTitle: L10n.text("ほかを隠す"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthersItem.keyEquivalentModifierMask = [.command, .option]
 
-        appMenu.addItem(withTitle: L10n.text("Show All"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.text("すべてを表示"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
 
-        let quitItem = appMenu.addItem(withTitle: L10n.text("Quit Audiomeeter"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = appMenu.addItem(withTitle: L10n.text("Audiomeeterを終了"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.keyEquivalentModifierMask = [.command]
 
         appMenuItem.submenu = appMenu
@@ -88,29 +88,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Text fields (plugin search, etc.) receive ⌘X/⌘C/⌘V/⌘A only through Edit menu key equivalents.
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: L10n.text("Edit"))
-        editMenu.addItem(withTitle: L10n.text("Undo"), action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: L10n.text("Redo"), action: Selector(("redo:")), keyEquivalent: "z")
+        let editMenu = NSMenu(title: L10n.text("編集"))
+        editMenu.addItem(withTitle: L10n.text("取り消す"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: L10n.text("やり直す"), action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: L10n.text("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: L10n.text("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: L10n.text("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: L10n.text("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.text("カット"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.text("コピー"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.text("ペースト"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.text("すべてを選択"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         // 2. Window Menu (Minimize, Zoom, Close)
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: L10n.text("Window"))
+        let windowMenu = NSMenu(title: L10n.text("ウインドウ"))
 
-        let closeItem = windowMenu.addItem(withTitle: L10n.text("Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let closeItem = windowMenu.addItem(withTitle: L10n.text("ウインドウを閉じる"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         closeItem.keyEquivalentModifierMask = [.command]
 
-        let minimizeItem = windowMenu.addItem(withTitle: L10n.text("Minimize"), action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
+        let minimizeItem = windowMenu.addItem(withTitle: L10n.text("しまう"), action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
         minimizeItem.keyEquivalentModifierMask = [.command]
 
-        windowMenu.addItem(withTitle: L10n.text("Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: L10n.text("拡大／縮小"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
 
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)

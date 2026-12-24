@@ -66,6 +66,8 @@ import QuartzCore
 /// Analysis settings, shared by every spectrum in the app.
 struct SpectrumControls: View {
     let model: SpectrumModel
+    /// The meter page refreshes at the rate of its other meters.
+    var showsRate = true
     @AppStorage("spectrumTopDB") private var topDB = 0.0
     @AppStorage("spectrumRangeDB") private var rangeDB = 100.0
     @AppStorage("spectrumFPS") private var fps = 20
@@ -90,7 +92,7 @@ struct SpectrumControls: View {
                 Text(L10n.text("応答")).font(VMTheme.fontLabel).foregroundStyle(VMTheme.textSecondary)
                 VMSegmented(L10n.text("応答"), selection: response, options: [(0, L10n.text("速い")), (1, L10n.text("標準")), (2, L10n.text("精密"))], height: 18, fontSize: 10).frame(width: 138)
             }
-            field("FPS", $fps, [20, 30, 60].map { ($0, "\($0)") }, 50)
+            if showsRate { field("FPS", $fps, [20, 30, 60].map { ($0, "\($0)") }, 50) }
             field("FFT", $size, [2048, 4096, 8192, 16384].map { ($0, "\($0)") }, 66)
             field(L10n.text("窓関数"), $window, SpectrumWindow.allCases.map { ($0.rawValue, $0.rawValue) }, 92)
             field(L10n.text("平均"), $average, [0.0, 0.03, 0.05, 0.1, 0.3, 0.6, 1.0].map { ($0, "\(Int($0 * 1000)) ms") }, 74)
@@ -100,6 +102,35 @@ struct SpectrumControls: View {
             field(L10n.text("範囲"), $rangeDB, [40.0, 60, 80, 100, 120].map { ($0, "\(Int($0)) dB") }, 68)
             Button("Auto") { topDB = min(24, max(-60, ceil((Double(model.latestPeak) + 6) / 12) * 12)) }.buttonStyle(.vmCompact).help(L10n.text("現在の音量に合わせて上端を決める"))
         }
+    }
+}
+
+extension View {
+    /// true once the view is in a window that can be seen, false when that window is closed,
+    /// minimised or fully covered, or the view is gone.
+    func onWindowVisibility(_ changed: @escaping (Bool) -> Void) -> some View { background(WindowVisibility(changed: changed)) }
+}
+private struct WindowVisibility: NSViewRepresentable {
+    let changed: (Bool) -> Void
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.changed = changed }
+    static func dismantleNSView(_ view: Probe, coordinator: ()) { view.end() }
+    final class Probe: NSView {
+        var changed: ((Bool) -> Void)?
+        private var observer: NSObjectProtocol?, visible = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = window.map { window in
+                NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+            }
+            // Not from inside a SwiftUI update, which would drop state changes.
+            DispatchQueue.main.async { [weak self] in self?.refresh() }
+        }
+        private func refresh() { report(window.map { $0.occlusionState.contains(.visible) || UIPreview.isActive } ?? false) }
+        private func report(_ now: Bool) { if now != visible { visible = now; changed?(now) } }
+        func end() { if let observer { NotificationCenter.default.removeObserver(observer) }; observer = nil; report(false); changed = nil }
+        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
     }
 }
 
@@ -116,6 +147,7 @@ struct SpectrumPlot: View {
     @AppStorage("spectrumAverage") private var average = 0.3
     @AppStorage("spectrumSlope") private var slope = 3.0103
     @AppStorage("spectrumSmoothing") private var smoothing = 1.0/6
+    @State private var visible = false
     private struct Signature: Equatable { var bus: BusID; var fps, size: Int; var window: String; var average, slope, smoothing: Double }
     private func refresh() {
         model.start(capture: capture, bus: bus, size: size, window: SpectrumWindow(rawValue: window) ?? .hann,
@@ -123,8 +155,8 @@ struct SpectrumPlot: View {
     }
     var body: some View {
         SpectrumCurve(model: model, topDB: topDB, rangeDB: rangeDB, colour: NSColor(theme: VMTheme.p.meterLow)).allowsHitTesting(false).accessibilityHidden(true)
-            .onAppear(perform: refresh).onDisappear { model.stop(capture) }
-            .onChange(of: Signature(bus: bus, fps: fps, size: size, window: window, average: average, slope: slope, smoothing: smoothing)) { _, _ in refresh() }
+            .onWindowVisibility { visible = $0; if $0 { refresh() } else { model.stop(capture) } }
+            .onChange(of: Signature(bus: bus, fps: fps, size: size, window: window, average: average, slope: slope, smoothing: smoothing)) { _, _ in if visible { refresh() } }
     }
 }
 /// Draws spectra analysed elsewhere (published to `model.frames`).

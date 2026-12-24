@@ -46,9 +46,11 @@ public struct LEDButton: View {
     public let action: () -> Void
     public var fontSize: CGFloat = 10
     var height: CGFloat = 20
+    /// For assistive technology, where the legend alone does not say what the key does.
+    var name: String?
 
-    public init(label: String, isActive: Bool, activeColor: Color, fontSize: CGFloat = 10, height: CGFloat = 20, action: @escaping () -> Void) {
-        self.label = label; self.isActive = isActive; self.activeColor = activeColor
+    public init(label: String, isActive: Bool, activeColor: Color, fontSize: CGFloat = 10, height: CGFloat = 20, name: String? = nil, action: @escaping () -> Void) {
+        self.name = name; self.label = label; self.isActive = isActive; self.activeColor = activeColor
         self.fontSize = fontSize; self.height = height; self.action = action
     }
     public var body: some View {
@@ -57,7 +59,7 @@ public struct LEDButton: View {
                 .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 2)
         }
         .buttonStyle(KeyButtonStyle(active: isActive, color: activeColor, height: height))
-        .accessibilityLabel(label).accessibilityValue(isActive ? "ON" : "OFF")
+        .accessibilityLabel(name ?? label).accessibilityValue(isActive ? "ON" : "OFF")
     }
 }
 
@@ -111,6 +113,7 @@ struct DualActionButton: NSViewRepresentable {
     var activeColor: Color = VMTheme.on
     /// Appearance while OFF: `.soft` (latency-preserving bypass) or `.off`.
     var inactiveStyle: InactiveStyle = .off
+    var tip = L10n.text("左クリック: ON/OFF、右クリック: 編集")
     enum InactiveStyle { case off, soft }
     func makeNSView(context: Context) -> ActionButton { ActionButton() }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: ActionButton, context: Context) -> CGSize? {
@@ -122,7 +125,7 @@ struct DualActionButton: NSViewRepresentable {
         // The parent views observe all of AppState, so this runs for every button on
         // every published change. Restyle only when something it shows changed.
         let look = ActionButton.Look(title: title, isActive: isActive, fontSize: fontSize, style: .resolve(active: isActive, color: activeColor, soft: inactiveStyle == .soft),
-                                     tip: L10n.text("左クリック: ON/OFF、右クリック: 編集"), skin: VMTheme.skin)
+                                     tip: tip, skin: VMTheme.skin)
         guard view.look != look else { return }
         view.look = look
         let size = VMTheme.skin == .studio ? fontSize + 1 : fontSize
@@ -135,7 +138,15 @@ struct DualActionButton: NSViewRepresentable {
         view.toolTip = look.tip
         view.setAccessibilityLabel(title); view.setAccessibilityValue(isActive ? "ON" : "OFF")
     }
+    /// Keeps long names clear of the key's border.
+    final class PaddedCell: NSButtonCell {
+        override func titleRect(forBounds rect: NSRect) -> NSRect { super.titleRect(forBounds: rect.insetBy(dx: 4, dy: 0)) }
+        override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in view: NSView) -> NSRect {
+            super.drawTitle(title, withFrame: frame.intersection(view.bounds.insetBy(dx: 4, dy: 0)), in: view)
+        }
+    }
     final class ActionButton: NSButton {
+        override class var cellClass: AnyClass? { get { PaddedCell.self } set {} }
         var left: (() -> Void)?, right: (() -> Void)?
         /// Everything updateNSView draws from, as last applied.
         struct Look: Equatable { var title: String; var isActive: Bool; var fontSize: CGFloat; var style: KeyStyle; var tip: String; var skin: AppSkin }
@@ -144,10 +155,12 @@ struct DualActionButton: NSViewRepresentable {
             super.init(frame: .zero); setButtonType(.momentaryChange); isBordered = false
             wantsLayer = true; layer?.borderWidth = 1
             target = self; action = #selector(pressed)
+            setAccessibilityCustomActions([NSAccessibilityCustomAction(name: L10n.text("編集")) { [weak self] in self?.right?(); return true }])
         }
         required init?(coder: NSCoder) { fatalError() }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         @objc private func pressed() { left?() }
         override func rightMouseDown(with event: NSEvent) { right?() }
+        override func accessibilityPerformShowMenu() -> Bool { right?(); return true }
     }
 }

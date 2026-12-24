@@ -8,6 +8,7 @@ public struct MainView: View {
     @StateObject private var appState = AppState.shared
     @AppStorage("showRecorderDeck") private var showRecorder = true
     @AppStorage("vuStrip") private var showsVU = true
+    @ObservedObject private var dialogs = DialogCenter.shared
 
     public init() {}
 
@@ -20,13 +21,14 @@ public struct MainView: View {
                 }
                 console
                 statusBar
-            }
+            }.accessibilityHidden(!dialogs.stack.isEmpty)
             DialogOverlay(appState: appState)
         }
         // Text, colours and AppKit-drawn controls are all rebuilt; open dialogs live in
         // DialogCenter and stay open.
         .id("\(localization.language)-\(theme.skin.rawValue)")
-        .frame(minWidth: 1040, minHeight: 620)
+        // Everything of a strip with recorder, VU and channel row fits above this height.
+        .frame(minWidth: 1040, minHeight: 690)
         .background(VMTheme.consoleBg)
         .preferredColorScheme(VMTheme.colorScheme)
     }
@@ -34,7 +36,10 @@ public struct MainView: View {
     private var console: some View {
         GeometryReader { area in
             let strips = appState.visibleStrips, buses = appState.visibleBuses
-            let layout = MixerLayout.fit(area.size, strips: strips.count, buses: buses.count,
+            // Scroll bars that are always shown take their height from the strips.
+            let scrolls = NSScroller.preferredScrollerStyle == .legacy && area.size.width < MixerLayout.minimumWidth(strips: strips.count, buses: buses.count, compact: true)
+            let room = CGSize(width: area.size.width, height: area.size.height - (scrolls ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0))
+            let layout = MixerLayout.fit(room, strips: strips.count, buses: buses.count,
                                          // One bus with selectable channels gives every bus the row, so they stay level.
                                          channelRow: buses.contains { (appState.outputDevice($0)?.outChannels ?? 0) > 2 }, vuRow: showsVU)
             ScrollView([.horizontal, .vertical], showsIndicators: true) {
@@ -42,7 +47,7 @@ public struct MainView: View {
                     ForEach(strips.filter(\.isHardware) + strips.filter(\.isVirtual)) { strip in ChannelStripView(stripID: strip, appState: appState) }
                     MasterSectionView(appState: appState)
                 }
-                .padding(6).frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .top)
+                .padding(6).frame(minWidth: area.size.width, minHeight: room.height, alignment: .top)
             }
             .environment(\.mixerLayout, layout)
         }
@@ -133,11 +138,11 @@ private struct TopBar: View {
             }
             Toggle(L10n.text("レコーダーを表示"), isOn: $showRecorder)
             Divider()
-            Button(L10n.text("Restart Audio Engine")) { appState.restartAudioEngine() }
-            Button(L10n.text("Refresh Audio Devices")) { appState.rescanDevices() }
+            Button(L10n.text("エンジンを再起動")) { appState.restartAudioEngine() }
+            Button(L10n.text("デバイスを再検索")) { appState.rescanDevices() }
             Divider()
-            Button(L10n.text("Setup & Routing Guide...")) { DialogCenter.shared.show(.guide) }
-        } label: { VMMenuLabel(text: L10n.text("Menu"), systemImage: "slider.horizontal.3", font: VMTheme.font(11, .semibold)) }
+            Button(L10n.text("使い方ガイド…")) { DialogCenter.shared.show(.guide) }
+        } label: { VMMenuLabel(text: L10n.text("メニュー"), systemImage: "slider.horizontal.3", font: VMTheme.font(11, .semibold)) }
         .frame(width: 96).disabled(appState.isStartingAudio)
     }
 }

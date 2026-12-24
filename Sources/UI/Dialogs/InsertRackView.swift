@@ -64,7 +64,7 @@ struct InsertRackView: View {
                 VMPicker(L10n.text("MIDI入力"), selection: Binding(get: { slot.midiInput ?? -1 }, set: { appState.setInsertMIDIInput(target: target, id: slot.id, channel: $0 < 0 ? nil : $0) }),
                          options: [(-1, "OFF"), (0, L10n.text("全チャンネル"))] + (1...16).map { ($0, "CH \($0)") }, width: 120, compact: true)
                 Button(L10n.text("パラメーターをMIDIに割り当て")) { appState.beginPluginParameterLearn(insert: slot.id, parameter: nil) }.buttonStyle(.vmCompact)
-                    .help(L10n.text("Learnを開始します。MIDI設定タブで「最後に操作したパラメーター」を選ぶか、一覧から選んでください。"))
+                    .help(L10n.text("Learnを開始します。設定の「MIDI」で「最後に操作したパラメーター」を選ぶか、一覧から選んでください。"))
                 if slot.isSoftBypassed && appState.insertHasBypassParameter[slot.id] == false { SettingsNote(L10n.text("プラグインにバイパス機能がないため、遅延を合わせた原音を出力中")) }
             }
             if (appState.insertSideChannels[slot.id] ?? 0) > 0 { sidechain(slot) }
@@ -146,7 +146,7 @@ struct AppTrimView: View {
                     }
                 }
                 SettingsNote(L10n.text("混合前のアプリ音声に適用 • −60 dBでミュート • 一覧は1秒ごとに更新\nブラウザ等の複数タブはCore Audioに接続しているプロセス単位で表示されます。"))
-            }.padding(18)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
         }
     }
 }

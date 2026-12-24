@@ -8,7 +8,6 @@ struct MetersView: View {
     @State private var feed = MeterFeed()
     @State private var paused = false
     @State private var showsSpectrumSettings = false
-    @AppStorage("spectrumFPS") private var fps = 20
     @AppStorage("spectrumSize") private var size = 8192
     @AppStorage("spectrumWindow") private var window = "Hann"
     @AppStorage("spectrumAverage") private var average = 0.3
@@ -39,12 +38,13 @@ struct MetersView: View {
                     }.frame(height: height * 0.55)
                     Readout<MusicReadout>(feed: feed, skin: VMTheme.skin) { $0.reset = { [weak feed] in feed?.session?.resetMusic() }; $0.toolTip = L10n.text("テンポとキーは約5秒の音楽から推定します。チューナーは単音に反応します（A4 = 440 Hz）。クリックで測り直し") }
                         .frame(height: 58).clipShape(VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
-                    if showsSpectrumSettings { SpectrumControls(model: feed.spectrum).frame(height: 36) }
+                    if showsSpectrumSettings { SpectrumControls(model: feed.spectrum, showsRate: false).frame(height: 36) }
                 }.padding(12)
             }
         }
-        .onAppear { feed.start(appState.busAnalyzer, bus: bus, configuration: configuration) }
-        .onDisappear { feed.stop() }
+        .onWindowVisibility { visible in
+            if visible { feed.start(appState.busAnalyzer, bus: bus, configuration: configuration); if paused { feed.session?.setLoudnessPaused(true) } } else { feed.stop() }
+        }
         .onChange(of: configuration) { _, next in feed.session?.update(next) }
     }
 
@@ -68,7 +68,7 @@ struct MetersView: View {
             }
             Button { paused.toggle(); feed.session?.setLoudnessPaused(paused) } label: { Image(systemName: paused ? "play.fill" : "pause.fill") }.buttonStyle(.vmCompact)
                 .help(paused ? L10n.text("測定を再開") : L10n.text("測定を一時停止")).accessibilityLabel(paused ? L10n.text("測定を再開") : L10n.text("測定を一時停止"))
-            Button("Reset") { feed.session?.resetLoudness() }.buttonStyle(.vmCompact).help(L10n.text("統合ラウドネスを最初から測り直す"))
+            Button(L10n.text("リセット")) { feed.session?.resetLoudness() }.buttonStyle(.vmCompact).help(L10n.text("統合ラウドネスを最初から測り直す"))
         } content: {
             Readout<LoudnessReadout>(feed: feed, skin: VMTheme.skin) { $0.target = Float(preferences.loudnessTarget) }
         }

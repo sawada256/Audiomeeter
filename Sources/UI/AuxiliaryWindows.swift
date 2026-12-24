@@ -13,15 +13,15 @@ enum AuxiliaryWindows {
     static func show(_ kind: Kind) {
         if let window = windows[kind] { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
         let state = AppState.shared
-        let (title, size, view): (String, NSSize, AnyView) = {
+        let (size, view): (NSSize, AnyView) = {
             switch kind {
-            case .macros: return (L10n.text("マクロボタンとシーン"), NSSize(width: 1020, height: 640), AnyView(MacroButtonsView(state: state)))
-            case .routing: return (L10n.text("ルーティングマトリクス"), NSSize(width: 640, height: 420), AnyView(RoutingMatrixView(state: state)))
-            case .diagnostics: return (L10n.text("診断"), NSSize(width: 760, height: 560), AnyView(DiagnosticsView(state: state)))
+            case .macros: return (NSSize(width: 1020, height: 640), AnyView(MacroButtonsView(state: state)))
+            case .routing: return (NSSize(width: 640, height: 420), AnyView(RoutingMatrixView(state: state)))
+            case .diagnostics: return (NSSize(width: 760, height: 560), AnyView(DiagnosticsView(state: state)))
             }
         }()
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = title
+        window.title = title(kind)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: SkinnedWindow(content: view))
         if let frame = frames[kind] { window.setFrame(frame, display: false) } else { window.center() }
@@ -42,8 +42,14 @@ enum AuxiliaryWindows {
         // After the close has finished, so AppKit is done with the content view.
         DispatchQueue.main.async { window.contentView = nil }
     }
-    /// Language changes rebuild windows on next open.
-    static func closeAll() { for window in windows.values { window.close() }; windows.removeAll() }
+    private static func title(_ kind: Kind) -> String {
+        switch kind {
+        case .macros: return L10n.text("マクロボタンとシーン")
+        case .routing: return L10n.text("ルーティングマトリクス")
+        case .diagnostics: return L10n.text("診断")
+        }
+    }
+    fileprivate static func updateTitles() { for (kind, window) in windows { window.title = title(kind) } }
 }
 
 /// Rebuilds a tool window when the skin or language changes.
@@ -56,6 +62,7 @@ private struct SkinnedWindow: View {
             .font(VMTheme.fontBody).foregroundStyle(VMTheme.textPrimary).toggleStyle(.vm).buttonStyle(.vm)
             .background(VMTheme.panelBackground).preferredColorScheme(VMTheme.colorScheme)
             .id("\(theme.skin.rawValue)-\(localization.language)")
+            .onChange(of: localization.language) { AuxiliaryWindows.updateTitles() }
     }
 }
 
@@ -106,18 +113,18 @@ struct RoutingMatrixView: View {
                         }
                         ForEach(buses) { bus in
                             let on = state.strips[strip]?.routing[bus] ?? false
-                            LEDButton(label: on ? "●" : "", isActive: on, activeColor: VMTheme.bus(bus)) {
+                            LEDButton(label: on ? "●" : "", isActive: on, activeColor: VMTheme.bus(bus), name: "\(strip.shortName) → \(bus.name)") {
                                 state.toggleRouting(strip: strip, bus: bus)
                             }.frame(width: 44)
                         }
-                        LEDButton(label: "M", isActive: state.strips[strip]?.isMuted ?? false, activeColor: VMTheme.ledMuteActive) { state.toggleStripMute(strip: strip) }.frame(width: 34)
+                        LEDButton(label: "M", isActive: state.strips[strip]?.isMuted ?? false, activeColor: VMTheme.ledMuteActive, name: "\(strip.shortName) Mute") { state.toggleStripMute(strip: strip) }.frame(width: 34)
                     }
                 }
                 GridRow {
                     Text(L10n.text("レコーダー再生")).font(VMTheme.font(12, .bold))
                     ForEach(buses) { bus in
                         let on = state.recorderPlayer.playbackRouting[bus] ?? false
-                        LEDButton(label: on ? "●" : "", isActive: on, activeColor: VMTheme.on) { state.recorderPlayer.playbackRouting[bus] = !on }.frame(width: 44)
+                        LEDButton(label: on ? "●" : "", isActive: on, activeColor: VMTheme.on, name: "\(L10n.text("レコーダー再生")) → \(bus.name)") { state.recorderPlayer.playbackRouting[bus] = !on }.frame(width: 44)
                     }
                     Text("")
                 }
@@ -131,7 +138,6 @@ struct RoutingMatrixView: View {
 struct DiagnosticsView: View {
     @ObservedObject var state: AppState
     @State private var report = EngineDiagnostics()
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private func ms(_ samples: Int) -> String { String(format: "%d smp / %.2f ms", samples, Double(samples) / max(1, report.sampleRate) * 1000) }
     var body: some View {
         ScrollView {
@@ -149,9 +155,9 @@ struct DiagnosticsView: View {
                     if report.usingFallbackClock { Text(L10n.text("A1未設定: 内部タイマーで動作中")).foregroundStyle(VMTheme.warning) }
                 }
                 Text(L10n.text("入力")).font(VMTheme.font(13, .bold))
-                pathTable(report.inputs)
+                pathTable(report.inputs.filter { path in state.visibleStrips.contains { $0.shortName == path.name } })
                 Text(L10n.text("出力")).font(VMTheme.font(13, .bold))
-                pathTable(report.outputs)
+                pathTable(report.outputs.filter { path in state.visibleBuses.contains { $0.name == path.name } })
                 Text(L10n.text("プラグイン")).font(VMTheme.font(13, .bold))
                 if report.plugins.isEmpty { Text(L10n.text("インサートなし")).foregroundStyle(VMTheme.textSecondary) }
                 ForEach(report.plugins) { plugin in
@@ -169,8 +175,7 @@ struct DiagnosticsView: View {
                 Button(L10n.text("最大値をリセット")) { report = state.diagnostics(resetPeak: true) }
             }.padding(16)
         }
-        .onAppear { report = state.diagnostics(resetPeak: false) }
-        .onReceive(timer) { _ in report = state.diagnostics(resetPeak: false) }
+        .task { while !Task.isCancelled { report = state.diagnostics(resetPeak: false); try? await Task.sleep(nanoseconds: 500_000_000) } }
     }
     private func metric(_ title: String, _ value: String, warn: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -285,7 +290,7 @@ struct MacroButtonsView: View {
                 VMTextField(prompt: "", text: Binding(get: { scene.name }, set: { name in state.updateScene(scene.id) { $0.name = name } }))
                 Button(L10n.text("呼出")) { state.recallScene(scene.id) }.buttonStyle(active ? .vmPrimary : .vm)
                 Button(L10n.text("上書き")) { state.saveScene(name: scene.name, replacing: scene.id) }
-                Button { state.deleteScene(scene.id) } label: { Image(systemName: "trash") }
+                Button { state.deleteScene(scene.id) } label: { Image(systemName: "trash") }.accessibilityLabel(L10n.text("削除"))
             }
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 2) {
                 scopeToggle(scene, L10n.text("ルーティング"), \.routing)
@@ -360,9 +365,9 @@ private struct MacroEditor: View {
                 VMPicker(L10n.text("動作"), selection: binding(\.mode), options: MacroButtonMode.allCases.map { ($0, $0.name) }, width: 150)
                 VMPicker(L10n.text("色"), selection: binding(\.color), options: MacroColor.allCases.map { ($0, $0.name) }, width: 90)
                 Spacer(minLength: 0)
-                Button { state.moveMacroButton(id, by: -1) } label: { Image(systemName: "arrow.left") }
-                Button { state.moveMacroButton(id, by: 1) } label: { Image(systemName: "arrow.right") }
-                Button { state.deleteMacroButton(id); close() } label: { Image(systemName: "trash") }.foregroundStyle(VMTheme.danger)
+                Button { state.moveMacroButton(id, by: -1) } label: { Image(systemName: "arrow.left") }.accessibilityLabel(L10n.text("前へ移動"))
+                Button { state.moveMacroButton(id, by: 1) } label: { Image(systemName: "arrow.right") }.accessibilityLabel(L10n.text("後ろへ移動"))
+                Button { state.deleteMacroButton(id); close() } label: { Image(systemName: "trash") }.accessibilityLabel(L10n.text("削除")).foregroundStyle(VMTheme.danger)
                 Button(L10n.text("閉じる"), action: close)
             }
             HStack {
