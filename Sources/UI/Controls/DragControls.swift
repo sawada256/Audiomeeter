@@ -118,7 +118,7 @@ struct VMSlider: View {
         let hasCentre = origin.map { $0 > range.lowerBound && $0 < range.upperBound } ?? false
         let colour = tint ?? VMTheme.p.on
         Canvas { context, size in Self.draw(&context, size, position: position, start: start, centre: hasCentre, tint: colour) }
-            .frame(minWidth: 30).frame(height: 18)
+            .frame(minWidth: 24).frame(height: 18)
             .overlay(DragSurface(position: position, mode: .horizontalTrack(inset: 6), label: label, valueText: text.isEmpty ? String(format: "%.2f", value) : text,
                                  changed: { value = quantised($0) }, ended: ended, reset: { value = neutral }))
             .opacity(enabled ? 1 : 0.4)
