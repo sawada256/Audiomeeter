@@ -54,6 +54,7 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         try editorNeverShowsADockIcon()
         try asynchronousState()
         try editorDuringSlowLoadAndDialogs()
+        try quitRequests()
     }
 
     static func editorNeverShowsADockIcon() throws {
@@ -143,5 +144,17 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
             try? Data("report".utf8).write(to: command, options: .atomic)
         }
         return false
+    }
+
+    static func quitRequests() throws {
+        let slot = try insert(); settle(slot); let pid = slot.workerProcessID!
+        slot.showEditor(); precondition(wait(10) { windowCount(pid) == 1 })
+        precondition(NSRunningApplication(processIdentifier: pid)!.terminate())
+        precondition(wait(5) { windowCount(pid) == 0 })
+        slot.refresh(); precondition(slot.faultCode == 0, "A quit request for the worker only hides its editor")
+        slot.showEditor(); precondition(wait(10) { windowCount(pid) == 1 })
+        send("logout")
+        precondition(wait(5) { kill(pid, 0) != 0 }, "The worker must not hold up a logout")
+        pass("A quit request hides the editor; logout, restart and shutdown are not refused")
     }
 }

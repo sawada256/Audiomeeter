@@ -57,6 +57,13 @@ private:
                     (window.styleMask & NSWindowStyleMaskMiniaturizable) != 0, (long)NSApp.activationPolicy, (unsigned long)field.currentEditor.selectedRange.length]);
         else if ([command isEqualToString:@"focus"]) { [window makeFirstResponder:field]; field.currentEditor.selectedRange = NSMakeRange(0, 0); }
         else if ([command isEqualToString:@"regular"]) [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        else if ([command isEqualToString:@"logout"]) {
+            // What loginwindow sends to every application, addressed to this process.
+            NSAppleEventDescriptor* event = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass eventID:kAEQuitApplication
+                targetDescriptor:[NSAppleEventDescriptor currentProcessDescriptor] returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+            [event setAttributeDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:kAEReallyLogOut] forKeyword:kAEQuitReason];
+            [event sendEventWithOptions:NSAppleEventSendNoReply timeout:5 error:nil];
+        }
         else if ([command hasPrefix:@"cmd-"]) press([command substringFromIndex:4], window);
     }
     juce::NSViewComponent native;

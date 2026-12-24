@@ -23,6 +23,7 @@ void vm_juce_release_hidden_editor(void*);
 void vm_return_focus_to_parent(int);
 void vm_configure_worker_application(void);
 void vm_stay_accessory(void);
+int vm_quitting_for_logout(void);
 const char* vm_juce_name(void*);
 const char* vm_juce_state(void*);
 void vm_juce_restore(void*,const char*);
@@ -219,6 +220,12 @@ public:
         if(shared)munmap(shared,sizeof(VMWorkerShared));
         if(fd>=0)close(fd);
     }
-    void systemRequestedQuit() override { if(plugin)vm_juce_hide_editor(plugin); }
+    void systemRequestedQuit() override {
+        if(plugin)vm_juce_hide_editor(plugin);
+        // Refusing to quit is right for a request aimed at the worker, but during logout,
+        // restart or shutdown it cancels the whole operation. The state is saved for the app,
+        // which is quitting (or restarts this worker if the logout is cancelled after all).
+        if(vm_quitting_for_logout()) { if(plugin && audio.joinable())saveState(); quit(); }
+    }
 };
 START_JUCE_APPLICATION(PluginWorker)

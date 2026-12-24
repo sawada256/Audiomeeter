@@ -93,6 +93,16 @@ extern "C" int vm_main_loop_nested(void) {
     return nested ? 1 : 0;
 }
 
+// True while macOS asks the application to quit because the user logs out, restarts or
+// shuts down, as opposed to a quit aimed at the worker alone.
+extern "C" int vm_quitting_for_logout(void) {
+    NSAppleEventDescriptor* reason=[NSAppleEventManager.sharedAppleEventManager.currentAppleEvent attributeDescriptorForKeyword:kAEQuitReason];
+    switch (reason.typeCodeValue ?: reason.enumCodeValue) {
+        case kAELogOut: case kAEReallyLogOut: case kAEShutDown: case kAERestart:
+        case kAEShowRestartDialog: case kAEShowShutdownDialog: return 1;
+        default: return 0;
+    }
+}
 // Only when the worker is the active application: an editor closed while the user is
 // working elsewhere must not pull the mixer in front of that.
 extern "C" void vm_return_focus_to_parent(int pid) {
