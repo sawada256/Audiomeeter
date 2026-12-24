@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         self.window = window
+        UIPreview.run(window)
         if !ProcessInfo.processInfo.arguments.contains("--ui-preview") && Bundle.main.bundleIdentifier != "local.audiomeeter.uipreview" { desktopControls = DesktopControlsCoordinator(state: AppState.shared) }
     }
 
