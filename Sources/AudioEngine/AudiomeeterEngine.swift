@@ -1253,6 +1253,29 @@ public final class AudiomeeterEngine {
         return parts.joined(separator: " ")
     }
 
+    /// Estimate from the sizes in use and what the drivers report (main thread). A frame
+    /// waits for its device block to fill, then for the reserve and the engine's own block.
+    func inputLatency(_ strip: StripID) -> EngineDiagnostics.PathLatency? {
+        let manager = AudioDeviceManager.shared
+        if directInputs[strip.rawValue], let master = masterDeviceID {
+            return .init(device: Double(manager.hardwareLatency(id: master, output: false)) + Double(bufferSize))
+        }
+        guard let io = inputIOs[strip] else { return nil }
+        let scale = engineSampleRate / io.deviceSampleRate
+        return .init(device: (Double(manager.hardwareLatency(id: io.deviceID, output: false)) + Double(io.deviceBufferSize)) * scale,
+                     link: io.linkFrames + Double(bufferSize), raised: io.reserveWasRaised)
+    }
+    func outputLatency(_ bus: BusID) -> EngineDiagnostics.PathLatency? {
+        let manager = AudioDeviceManager.shared
+        if bus == .A1 || directOutputs[bus.rawValue] {
+            return masterDeviceID.map { .init(device: Double(manager.hardwareLatency(id: $0, output: true)) + Double(bufferSize)) }
+        }
+        guard let io = outputIOs[bus] else { return nil }
+        let scale = engineSampleRate / io.deviceSampleRate
+        return .init(device: (Double(manager.hardwareLatency(id: io.deviceID, output: true)) + Double(io.deviceBufferSize)) * scale,
+                     link: io.linkFrames + Double(io.deviceBufferSize) * scale, raised: io.reserveWasRaised)
+    }
+
     func diagnostics(resetPeak: Bool) -> EngineDiagnostics {
         var report = EngineDiagnostics()
         report.running = isRunning
@@ -1276,7 +1299,7 @@ public final class AudiomeeterEngine {
             if let ring = inputRingBuffers[strip] {
                 item.fill = ring.fillRatio(); item.underruns = ring.underruns; item.overflows = ring.overflows
             }
-            item.latency = nodeLatency(.strip(strip))
+            item.latency = nodeLatency(.strip(strip)); item.outside = inputLatency(strip)
             report.inputs.append(item)
         }
         for bus in allBuses {
@@ -1288,7 +1311,7 @@ public final class AudiomeeterEngine {
                 item.correctionPPM = io.correctionPPM
                 if let ring = outputRingBuffers[bus] { item.fill = ring.fillRatio(); item.underruns = ring.underruns; item.overflows = ring.overflows }
             }
-            item.latency = nodeLatency(.bus(bus)) + compensationSamples(target: .bus(bus))
+            item.latency = nodeLatency(.bus(bus)) + compensationSamples(target: .bus(bus)); item.outside = outputLatency(bus)
             report.outputs.append(item)
         }
         return report

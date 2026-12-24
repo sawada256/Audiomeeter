@@ -20,11 +20,9 @@ public final class AudioInputIO {
     let deviceBufferSize: UInt32
     private let engineSampleRate: Double
     var correctionPPM: Double { resampler.correctionPPM }
-    /// Delay between the device's driver and the engine, in engine frames: the device
-    /// block that is being filled, the reserve, and the clock correction.
-    var latencyFrames: Double {
-        (Double(deviceBufferSize) + Double(resampler.latencySourceFrames)) * engineSampleRate / deviceSampleRate + ringBuffer.reserveFrames
-    }
+    /// Hand-over to the engine in engine frames: the clock correction and the reserve.
+    var linkFrames: Double { Double(resampler.latencySourceFrames) * engineSampleRate / deviceSampleRate + ringBuffer.reserveFrames }
+    var reserveWasRaised: Bool { ringBuffer.reserveWasRaised }
 
     public init(deviceID: AudioObjectID, engineRate: Double, ringBuffer: StereoRingBuffer, channelOffset: Int = 0, leftChannel: Int? = nil, rightChannel: Int? = nil, engineFrames: UInt32 = 256, lowLatency: Bool = false) {
         self.deviceID = deviceID
@@ -125,11 +123,9 @@ public final class AudioOutputIO {
     let deviceBufferSize: UInt32
     private let engineSampleRate: Double
     var correctionPPM: Double { resampler.correctionPPM }
-    /// Delay between the engine and the device's driver, in engine frames: the reserve, the
-    /// block waiting for the callback, the one being played, and the clock correction.
-    var latencyFrames: Double {
-        Double(deviceBufferSize) * 2 * engineSampleRate / deviceSampleRate + Double(resampler.latencySourceFrames) + ringBuffer.reserveFrames
-    }
+    /// Hand-over from the engine in engine frames: the clock correction and the reserve.
+    var linkFrames: Double { Double(resampler.latencySourceFrames) + ringBuffer.reserveFrames }
+    var reserveWasRaised: Bool { ringBuffer.reserveWasRaised }
 
     public init(deviceID: AudioObjectID, engineRate: Double, ringBuffer: StereoRingBuffer, channelOffset: Int = 0, leftChannel: Int? = nil, rightChannel: Int? = nil, engineFrames: UInt32 = 256, lowLatency: Bool = false) {
         self.deviceID = deviceID

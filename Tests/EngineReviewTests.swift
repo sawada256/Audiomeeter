@@ -115,11 +115,34 @@ import Foundation
         }
     }
 
+    /// The low-latency mode leaves out lookahead and bus alignment without touching the settings.
+    static func lowLatencyLeavesOutOptionalDelay() throws {
+        let engine = try engine()
+        engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true, b1: true) }
+        engine.updateBusSettings(bus: .A1) { $0.limiterLookaheadMS = 5 }
+        func delays() -> (own: Int, aligned: Int, first: Int) {
+            for _ in 0..<4 { engine.feedOffline(.virtualVAIO, constant(0)); _ = engine.renderOffline() }
+            var impulse = constant(0); impulse[0] = 0.5; impulse[1] = 0.5
+            var output = [Float]()
+            for block in 0..<4 { engine.feedOffline(.virtualVAIO, block == 0 ? impulse : constant(0)); output += left(engine.renderOffline()[.A1]!) }
+            return (engine.nodeLatency(.bus(.A1)), engine.compensationSamples(target: .bus(.B1)), output.firstIndex { abs($0) > 0.1 } ?? -1)
+        }
+        let normal = delays()
+        precondition(normal.own == 240 && normal.aligned == 240, "normal: \(normal)")
+        engine.setLowLatency(frames: 64)
+        let low = delays()
+        precondition(low.own == 0 && low.aligned == 0 && normal.first - low.first == 240, "low latency: \(low), normal \(normal)")
+        engine.setLowLatency(frames: nil)
+        let back = delays()
+        precondition(back == normal, "switching back restores the settings: \(back)")
+    }
+
     static func main() throws {
+        try lowLatencyLeavesOutOptionalDelay()
         try mutedFromTheStartIsSilent()
         try nonFiniteInputDoesNotStick()
         try muteDoesNotClick()
         try partSendsAreDelayCompensated()
-        print("Engine review tests passed: non-finite input recovery, click-free mute, para-out delay compensation")
+        print("Engine review tests passed: non-finite input recovery, click-free mute, para-out delay compensation, low-latency mode")
     }
 }

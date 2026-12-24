@@ -20,7 +20,7 @@ HAL=(-Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -fram
 
 TESTS=(localization desktop-controls media-capture pad-spectrum parametric-eq dsp-review bus-analysis playback drift resampler-quality driver-trim hal-trim driver-duplex driver-on-demand virtual-device-publisher
        mixer-latency bus-processing bus-routing sidechain-routing part-routing engine-review midi-mapping macro-script hal-duplex)
-TIMED=(regression recorder-lifecycle plugin-worker plugin-load worker-bridge plugin-worker-lifecycle realtime-safety installed-plugin-soak)
+TIMED=(regression recorder-lifecycle plugin-worker plugin-load worker-bridge plugin-worker-lifecycle realtime-safety low-latency-hal installed-plugin-soak)
 
 engine_test() { swiftc "${L10N[@]}" -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE[@]}" "Tests/$2" -o "$OUT/$1"; }
 
@@ -67,6 +67,10 @@ run_test() {
     part-routing) engine_test "$1" PartRoutingTests.swift; "$bin" ;;
     engine-review) engine_test "$1" EngineReviewTests.swift; "$bin" ;;
     realtime-safety) engine_test "$1" RealtimeSafetyTests.swift; "$bin" ;;
+    low-latency-hal) # Opt-in: measures the real delay through two unused loopback devices for about 50 s.
+        # Optimised like the app: without it the clock correction alone takes milliseconds.
+        swiftc -O "${L10N[@]}" -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE[@]}" Tests/LowLatencyHALTests.swift -o "$bin"
+        if [ "${VM_TEST_LOOPBACK_HAL:-0}" = 1 ]; then "$bin"; fi ;;
     midi-mapping) swiftc "${L10N[@]}" $E/AudioTypes.swift Sources/State/MIDIMapping.swift Tests/MIDIMappingTests.swift -o "$bin"; "$bin" ;;
     macro-script) swiftc "${L10N[@]}" $E/AudioTypes.swift Sources/State/DesktopControlsPreferences.swift Sources/State/MacroScenes.swift Tests/MacroScriptTests.swift -o "$bin"; "$bin" ;;
     hal-duplex)
