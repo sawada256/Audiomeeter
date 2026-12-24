@@ -151,10 +151,16 @@ public final class AudiomeeterEngine {
     }
     private func publishInserts(_ value: [InsertTarget: [HostedInsert]]) {
         for (target, slots) in value { for slot in slots { slot.chainSoftBypass = softDisabledInsertTargets.contains(target) } }
-        let next = InsertChainSnapshot(value)
-        retiredChains.append((currentChains, vm_counter_load(heartbeat)))
+        let next = InsertChainSnapshot(value), previous = currentChains
         currentChains = next
         vm_counter_store(chainPointer, UInt64(UInt(bitPattern: Unmanaged.passUnretained(next).toOpaque())))
+        // The beat must be read after the new pointer is published. A cycle stores its
+        // heartbeat and then loads the pointer, so every cycle numbered above this beat
+        // sees the new snapshot. Read before the store (as it was), a main thread that
+        // was preempted for two cycles between the two lines recorded beat h, cycle
+        // h+2 still loaded the old pointer, and reclaim (beat >= h+2) freed the
+        // snapshot that cycle was rendering from.
+        retiredChains.append((previous, vm_counter_load(heartbeat)))
         reclaimRetiredChains()
     }
     /// Releases chain snapshots the callback can no longer hold. Call from the main thread.
