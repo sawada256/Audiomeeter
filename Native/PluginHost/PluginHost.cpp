@@ -5,6 +5,7 @@ using namespace juce;
 extern "C" void vm_configure_editor_clicks(void*,void*);
 extern "C" void vm_release_editor_commands(void*);
 extern "C" int vm_main_loop_nested(void);
+extern "C" int vm_bundle_load_error(const char*,char*,int);
 namespace {
 constexpr int capacity = 4096;
 struct EditorContent final : Component, private ComponentListener {
@@ -53,7 +54,7 @@ struct Plugin {
     AudioBuffer<float> view;
     int viewFrames = -1;
     MidiBuffer midi;
-    std::string name, state, parameters;
+    std::string name, state, parameters, identifier;
     AudioProcessorParameter* bypass = nullptr;
     bool bypassOn = false;
     // Dry history for latency-matched soft bypass of plugins without a bypass parameter.
@@ -78,57 +79,100 @@ struct Plugin {
 }
 extern "C" {
 int vm_juce_part_count(void*);
+// Creates and prepares one class of a bundle, or returns nullptr and sets `message`.
+static Plugin* vm_create_class(VST3PluginFormat& format, const PluginDescription& description, double rate, int block, String& message) {
+    String reason;
+    auto instance = format.createInstanceFromDescription(description, rate, block, reason);
+    if (!instance) { message = "create:" + reason; return nullptr; }
+    if (instance->getPluginDescription().isInstrument) { message = "instrument:"; return nullptr; }
+    auto original = instance->getBusesLayout();
+    if (original.inputBuses.isEmpty() || original.outputBuses.isEmpty()) { message = "layout:"; return nullptr; }
+    bool accepted = false;
+    // Auxiliary OUTPUT buses are the para-out parts. Only a plugin that follows
+    // the para-out convention (main output named "Mix") gets them enabled, and
+    // it still falls back to disabled. Other plugins may route audio away from
+    // the main bus when an aux output is on, so they load exactly as before.
+    const bool paraOut = instance->getBusCount(false) > 1 && instance->getBus(false, 0)->getName() == "Mix";
+    for (int wantParts : {1, 0}) {
+        if (wantParts && !paraOut) continue;
+        for (int mainChannels : {2, 1}) {
+            auto layout = original;
+            layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+            layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+            for (int bus=1; bus<layout.inputBuses.size(); ++bus) {
+                auto channels = instance->getBus(true, bus)->getDefaultLayout();
+                layout.inputBuses.getReference(bus) = channels.isDisabled() ? AudioChannelSet::stereo() : channels;
+            }
+            for (int bus=1; bus<layout.outputBuses.size(); ++bus)
+                layout.outputBuses.getReference(bus) = wantParts && bus <= VMW_MAX_PARTS
+                                                           ? AudioChannelSet::stereo()
+                                                           : AudioChannelSet::disabled();
+            if (instance->setBusesLayout(layout)) { accepted = true; break; }
+            layout = original;
+            layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+            layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
+            if (wantParts == 0 && instance->setBusesLayout(layout)) { accepted = true; break; }
+        }
+        if (accepted) break;
+    }
+    if (!accepted || instance->getMainBusNumInputChannels()>2 || instance->getMainBusNumOutputChannels()>2 || instance->getTotalNumInputChannels()>32 || instance->getTotalNumOutputChannels()>32) {
+        message = "layout:"; return nullptr;
+    }
+    instance->setRateAndBufferSizeDetails(rate, block);
+    instance->prepareToPlay(rate, block);
+    return new Plugin(std::move(instance));
+}
+// The class an identifier from createIdentifierString() names: VST3-<name>-<path hash>-<uid>.
+static bool vm_parse_identifier(const String& identifier, const String& path, PluginDescription& description) {
+    const auto withoutUid = identifier.upToLastOccurrenceOf("-", false, false);
+    const auto prefix = withoutUid.upToLastOccurrenceOf("-", false, false);
+    if (!prefix.startsWith("VST3-") || prefix.length() <= 5) return false;
+    description.pluginFormatName = "VST3";
+    description.fileOrIdentifier = path;
+    description.name = prefix.substring(5);
+    description.uniqueId = identifier.fromLastOccurrenceOf("-", false, false).getHexValue32();
+    return description.uniqueId != 0;
+}
+// On failure `error` is "<code>:<detail>"; the app turns the code into its own language.
+// Codes: load, instrument, missing, create, layout.
 void* vm_juce_create_named(const char* path, const char* identifier, double rate, int block, char* error, int errorSize) {
     initialiseJuce_GUI();
     VST3PluginFormat format;
-    OwnedArray<PluginDescription> types;
-    format.findAllTypesForFile(types, String::fromUTF8(path));
+    const auto file = String::fromUTF8(path), wanted = String::fromUTF8(identifier ? identifier : "");
     String message;
-    for (auto* description : types) {
-        if (description->isInstrument) continue;
-        if (identifier && *identifier && description->createIdentifierString() != String::fromUTF8(identifier)) continue;
-        auto instance = format.createInstanceFromDescription(*description, rate, block, message);
-        if (!instance) continue;
-        auto original = instance->getBusesLayout();
-        if (original.inputBuses.isEmpty() || original.outputBuses.isEmpty()) continue;
-        bool accepted = false;
-        // Auxiliary OUTPUT buses are the para-out parts. Only a plugin that follows
-        // the para-out convention (main output named "Mix") gets them enabled, and
-        // it still falls back to disabled. Other plugins may route audio away from
-        // the main bus when an aux output is on, so they load exactly as before.
-        const bool paraOut = instance->getBusCount(false) > 1 && instance->getBus(false, 0)->getName() == "Mix";
-        for (int wantParts : {1, 0}) {
-            if (wantParts && !paraOut) continue;
-            for (int mainChannels : {2, 1}) {
-                auto layout = original;
-                layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-                layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-                for (int bus=1; bus<layout.inputBuses.size(); ++bus) {
-                    auto channels = instance->getBus(true, bus)->getDefaultLayout();
-                    layout.inputBuses.getReference(bus) = channels.isDisabled() ? AudioChannelSet::stereo() : channels;
-                }
-                for (int bus=1; bus<layout.outputBuses.size(); ++bus)
-                    layout.outputBuses.getReference(bus) = wantParts && bus <= VMW_MAX_PARTS
-                                                               ? AudioChannelSet::stereo()
-                                                               : AudioChannelSet::disabled();
-                if (instance->setBusesLayout(layout)) { accepted = true; break; }
-                layout = original;
-                layout.inputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-                layout.outputBuses.getReference(0) = AudioChannelSet::canonicalChannelSet(mainChannels);
-                if (wantParts == 0 && instance->setBusesLayout(layout)) { accepted = true; break; }
+    // The identifier already names the class. Listing the bundle first would create every
+    // class in it once more (dozens in a shell such as WaveShell) before loading the one.
+    PluginDescription known;
+    if (vm_parse_identifier(wanted, file, known))
+        if (auto* plugin = vm_create_class(format, known, rate, block, message)) return plugin;
+    // Nothing was created: renamed class, no identifier, or a broken bundle.
+    if (message.isEmpty() || message.startsWith("create:")) {
+        OwnedArray<PluginDescription> types;
+        format.findAllTypesForFile(types, file);
+        if (types.isEmpty()) {
+            char reason[768] = {0}; vm_bundle_load_error(path, reason, sizeof(reason));
+            message = "load:" + String::fromUTF8(reason);
+        } else {
+            bool effects = false, matched = false;
+            for (auto* description : types) {
+                if (description->isInstrument) continue;
+                effects = true;
+                // The class id survives an update that renames the plugin; its name does not.
+                if (wanted.isNotEmpty() && description->createIdentifierString() != wanted && (known.uniqueId == 0 || description->uniqueId != known.uniqueId)) continue;
+                matched = true;
+                if (known.uniqueId != 0 && description->name == known.name) continue; // Just failed above.
+                if (auto* plugin = vm_create_class(format, *description, rate, block, message)) return plugin;
             }
-            if (accepted) break;
+            if (!effects) message = "instrument:"; else if (!matched) message = "missing:";
         }
-        if (!accepted || instance->getMainBusNumInputChannels()>2 || instance->getMainBusNumOutputChannels()>2 || instance->getTotalNumInputChannels()>32 || instance->getTotalNumOutputChannels()>32) {
-            message = "A mono/stereo main bus with up to 32 auxiliary channels is required."; continue;
-        }
-        instance->setRateAndBufferSizeDetails(rate, block);
-        instance->prepareToPlay(rate, block);
-        return new Plugin(std::move(instance));
     }
-    if (message.isEmpty()) message = "No compatible ARM64 VST3 stereo effect found.";
     if (errorSize > 0) { std::strncpy(error, message.toRawUTF8(), (size_t)errorSize - 1); error[errorSize - 1] = 0; }
     return nullptr;
+}
+const char* vm_juce_identifier(void* p) {
+    auto& plugin = *static_cast<Plugin*>(p);
+    plugin.identifier = plugin.instance->getPluginDescription().createIdentifierString().toStdString();
+    return plugin.identifier.c_str();
 }
 void* vm_juce_create(const char* path, double rate, int block, char* error, int errorSize) {
     return vm_juce_create_named(path, "", rate, block, error, errorSize);

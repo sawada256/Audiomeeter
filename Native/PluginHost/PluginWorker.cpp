@@ -24,6 +24,7 @@ void vm_return_focus_to_parent(int);
 void vm_configure_worker_application(void);
 void vm_stay_accessory(void);
 int vm_quitting_for_logout(void);
+const char* vm_juce_identifier(void*);
 const char* vm_juce_name(void*);
 const char* vm_juce_state(void*);
 void vm_juce_restore(void*,const char*);
@@ -79,6 +80,7 @@ public:
         auto config=JSON::parse(File(args[0].unquoted()));
         metadata=File(config["metadata"].toString());
         parameterList=metadata.getSiblingFile("parameters.json");
+        vm_configure_worker_application();
         const int parent=(int)config["parentPID"];
         // Exit with the app. A parent that is already gone when the watch is registered
         // (ESRCH) or that we were reparented away from must also end the worker, and an
@@ -100,23 +102,31 @@ public:
             close(queue);
         }).detach();
         fd=open(config["shared"].toString().toRawUTF8(),O_RDWR);
-        if(fd<0) { quit();return; }
+        if(fd<0) { fail("ipc:");return; }
         shared=static_cast<VMWorkerShared*>(mmap(nullptr,sizeof(VMWorkerShared),PROT_READ|PROT_WRITE,MAP_SHARED,fd,0));
-        if(shared==MAP_FAILED || shared->magic!=VMW_MAGIC || shared->quantum>VMW_FRAMES) { shared=nullptr;quit();return; }
+        if(shared==MAP_FAILED || shared->magic!=VMW_MAGIC || shared->quantum>VMW_FRAMES) { shared=nullptr;fail("ipc:");return; }
         wake=sem_open(config["semaphore"].toString().toRawUTF8(),0);
-        if(wake==SEM_FAILED) { quit();return; }
-        vm_configure_worker_application();
+        if(wake==SEM_FAILED) { fail("ipc:");return; }
+        // Load from the running event loop rather than before it starts: a plugin can show a
+        // licence or error dialog while it loads, and that needs an application that has
+        // finished launching.
+        MessageManager::callAsync([this,config] { load(config); });
+    }
+    // Ends the worker with a reason the app can show: "<code>:<detail>" (see vm_juce_create_named).
+    void fail(const String& error) {
+        auto* result=new DynamicObject();result->setProperty("error",error);
+        metadata.replaceWithText(JSON::toString(var(result)));
+        if(shared) __atomic_store_n(&shared->ready,2,__ATOMIC_RELEASE);
+        quit();
+    }
+    void load(const var& config) {
         char error[1024]={0};
         rate=(double)config["rate"];
         plugin=vm_juce_create_named(config["path"].toString().toRawUTF8(),config["identifier"].toString().toRawUTF8(),rate,shared->quantum,error,sizeof(error));
-        if(!plugin) {
-            auto* result=new DynamicObject();result->setProperty("error",String::fromUTF8(error));
-            metadata.replaceWithText(JSON::toString(var(result)));
-            __atomic_store_n(&shared->ready,2,__ATOMIC_RELEASE); quit();return;
-        }
+        if(!plugin) { fail(String::fromUTF8(error));return; }
         auto state=config["state"].toString();if(state.isNotEmpty())vm_juce_restore(plugin,state.toRawUTF8());
         int latency=vm_juce_latency(plugin);
-        if(latency<0||latency>VMW_MAX_LATENCY) { __atomic_store_n(&shared->ready,2,__ATOMIC_RELEASE);quit();return; }
+        if(latency<0||latency>VMW_MAX_LATENCY) { fail("latency:"+String(latency));return; }
         __atomic_store_n(&shared->latency,(uint32_t)latency,__ATOMIC_RELEASE);
         __atomic_store_n(&shared->sideChannels,(uint32_t)vm_juce_side_channels(plugin),__ATOMIC_RELEASE);
         // Para-out parts, published once: the bus layout is fixed at load.
@@ -182,6 +192,7 @@ public:
     void saveState(bool withState=true) {
         auto* result=new DynamicObject();
         result->setProperty("name",String::fromUTF8(vm_juce_name(plugin)));
+        result->setProperty("identifier",String::fromUTF8(vm_juce_identifier(plugin)));
         if(withState) result->setProperty("state",String::fromUTF8(vm_juce_state(plugin)));
         auto text=JSON::toString(var(result));
         if(text==savedMetadata && metadata.existsAsFile()) return;

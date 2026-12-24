@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Darwin
 import VMNative
 
@@ -85,6 +85,35 @@ final class MIDIPluginRouter: @unchecked Sendable {
     var isEmpty: Bool { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return routes.isEmpty }
 }
 
+/// Problems with a plugin bundle that can be named without loading it.
+enum PluginBundle {
+    static func problem(_ path: String) -> String? {
+        guard FileManager.default.fileExists(atPath: path) else { return L10n.text("プラグインが見つかりません（移動または削除されています）: {0}", [path]) }
+        guard let executable = Bundle(url: URL(fileURLWithPath: path))?.executableURL else { return L10n.text("macOS用のVST3プラグインではありません。") }
+        // Read from the file every time: Bundle caches by path, and the user may have just
+        // replaced an Intel build with a universal one.
+        guard let architectures = CFBundleCopyExecutableArchitecturesForURL(executable as CFURL) as? [NSNumber], !architectures.isEmpty else { return nil }
+        guard architectures.contains(where: { $0.intValue == NSBundleExecutableArchitectureARM64 }) else {
+            return L10n.text("Apple Silicon（arm64）に対応していないプラグインです。Intel専用版は読み込めません。")
+        }
+        return nil
+    }
+    /// The worker's "<code>:<detail>" as text for the user.
+    static func describe(_ error: String) -> String {
+        let parts = error.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let detail = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        switch parts[0] {
+        case "instrument": return L10n.text("楽器プラグインのため、エフェクトとして挿入できません。")
+        case "missing": return L10n.text("このプラグインはファイルの中に見つかりません。更新で入れ替わった可能性があるため、一覧から選び直してください。")
+        case "layout": return L10n.text("モノラル／ステレオの入出力に対応していないプラグインです。")
+        case "latency": return L10n.text("プラグインの遅延が対応範囲を超えています（{0}サンプル）", [detail])
+        case "load" where !detail.isEmpty: return L10n.text("プラグインを読み込めませんでした") + ": " + detail
+        case "load", "create", "ipc": return L10n.text("プラグインを読み込めませんでした")
+        default: return error
+        }
+    }
+}
+
 /// Each instance owns a disposable worker process. The mixer never calls plugin code.
 /// Routing fields (position, sidechain) are captured by InsertChainSnapshot; changing
 /// them publishes a new snapshot instead of mutating a slot the callback is using.
@@ -124,6 +153,12 @@ final class HostedInsert {
     private var semaphore = ""
     private var started = Date()
     private var readySince: Date?
+    /// A load is only given up after this long, and never while the plugin shows a window.
+    /// Large sample sets, licence checks and a session full of plugins starting at once take
+    /// far longer than the 15 s that used to kill (and endlessly relaunch) a healthy worker.
+    static var loadLimit: TimeInterval = 180
+    private static let slowLoad: TimeInterval = 15
+    private var loadNote: String?
     private let sideDelay = StereoDelayLine()
     private let mainDelay = StereoDelayLine()
     private let alignmentCounter = vm_counter_create()!
@@ -170,7 +205,7 @@ final class HostedInsert {
     }
     deinit { dispose(); sideBuffer.deallocate(); partBuffer.deallocate(); vm_counter_destroy(alignmentCounter); vm_counter_destroy(bypassCounter) }
     private func launch(rate: Double, block: UInt32) throws {
-        self.rate = rate; self.block = block; faultMessage = nil; started = Date(); readySince = nil; parametersLoaded = false; metadataStamp = nil
+        self.rate = rate; self.block = block; faultMessage = nil; started = Date(); readySince = nil; loadNote = nil; parametersLoaded = false; metadataStamp = nil
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("audiomeeter-worker-\(token)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -178,6 +213,8 @@ final class HostedInsert {
         handle = vmw_open(directory.appendingPathComponent("audio").path, semaphore, Int32(block), rate)
         guard handle != nil else { throw AudioConfigurationError.message(L10n.text("プラグインIPCを作成できませんでした。")) }
         vmw_seed_latency(handle, Int32(config.savedLatency ?? 0))
+        // The slot stays in the chain with its latency and settings, says why, and can be reloaded.
+        if let problem = PluginBundle.problem(config.path) { faultMessage = problem; vmw_set_fault(handle, 1); applyBypass(); applyMIDIRoute(); return }
         let settings: [String: Any] = ["path": config.path, "identifier": config.identifier ?? "", "state": config.state,
             "rate": rate, "shared": directory.appendingPathComponent("audio").path, "semaphore": semaphore,
             "metadata": directory.appendingPathComponent("metadata.json").path, "parentPID": ProcessInfo.processInfo.processIdentifier]
@@ -249,12 +286,16 @@ final class HostedInsert {
     var hasBypassParameter: Bool { handle != nil && vmw_has_bypass_parameter(handle) != 0 }
     /// Fault reason from the transport: 0 none, 1 load failure, 2 crash, 3 late/timeout, 4 bad latency.
     var faultCode: Int { handle == nil ? 1 : Int(vmw_fault(handle)) }
+    var isLoading: Bool { handle != nil && vmw_ready(handle) == 0 && vmw_fault(handle) == 0 }
+    /// How long the plugin has been running since it finished loading.
+    var runningSeconds: TimeInterval { faultCode == 0 ? readySince.map { Date().timeIntervalSince($0) } ?? 0 : 0 }
     var isLoaded: Bool { handle != nil && vmw_ready(handle) == 1 }
     var status: String {
         if let faultMessage { return faultMessage }
         guard handle != nil else { return L10n.text("ワーカーを起動できませんでした") }
+        if vmw_fault(handle) == 4 { return L10n.text("プラグインの遅延が対応範囲を超えています（{0}サンプル）", [String(vmw_latency(handle) - Int32(block))]) }
         if vmw_fault(handle) != 0 { return L10n.text("処理が間に合いません。遅延を保ってバイパス中") }
-        return vmw_ready(handle) == 0 ? L10n.text("読込中…") : ""
+        return vmw_ready(handle) == 0 ? loadNote ?? L10n.text("読込中…") : ""
     }
     /// Modification stamp of the last metadata.json parsed. The worker rewrites it only on
     /// snapshots, so re-reading and re-parsing a possibly large plugin state every second
@@ -270,20 +311,43 @@ final class HostedInsert {
            let metadata = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             metadataStamp = stamp
             if let name = metadata["name"] as? String { config.name = name }
+            // Remembers which class of the file was loaded: the next launch goes straight to it.
+            if let identifier = metadata["identifier"] as? String, !identifier.isEmpty { config.identifier = identifier }
             if let state = metadata["state"] as? String { config.state = state }
-            if let error = metadata["error"] as? String { faultMessage = error }
+            if let error = metadata["error"] as? String { faultMessage = PluginBundle.describe(error); vmw_set_fault(handle, 1) }
         }
-        if vmw_ready(handle) == 1 && readySince == nil { readySince = Date() }
-        if !parametersLoaded, vmw_ready(handle) == 1,
+        let ready = vmw_ready(handle)
+        if ready == 1 && readySince == nil { readySince = Date() }
+        if !parametersLoaded, ready == 1,
            let data = try? Data(contentsOf: directory.appendingPathComponent("parameters.json")),
            let list = try? JSONDecoder().decode([PluginParameterInfo].self, from: data) {
             parameters = list; parametersLoaded = true
         }
-        if vmw_ready(handle) == 2 { faultMessage = faultMessage ?? L10n.text("プラグインを読み込めませんでした"); vmw_set_fault(handle, 1) }
-        if let worker, !worker.isRunning { faultMessage = faultMessage ?? L10n.text("プラグインが終了しました（遅延を保ってバイパス中）"); vmw_set_fault(handle, 2) }
-        if vmw_ready(handle) == 0 && Date().timeIntervalSince(started) > 15 { faultMessage = L10n.text("プラグインの読込がタイムアウトしました"); vmw_set_fault(handle, 3) }
+        // The first fault is the reason. The worker ends after every one of them (by itself
+        // or killed below), which must not turn a load failure or a missed deadline into a
+        // "crash": a crash is restarted automatically, a plugin that cannot load is not.
+        if vmw_fault(handle) == 0 {
+            if ready == 2 { faultMessage = L10n.text("プラグインを読み込めませんでした"); vmw_set_fault(handle, 1) }
+            else if let worker, !worker.isRunning {
+                faultMessage = ready == 0 ? L10n.text("読込中にプラグインが終了しました") : L10n.text("プラグインが終了しました（遅延を保ってバイパス中）")
+                vmw_set_fault(handle, 2)
+            } else if ready == 0 { checkSlowLoad(handle) }
+        }
         if vmw_fault(handle) != 0, let worker, worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
         config.savedLatency = max(0, latency - Int(block))
+    }
+    private func checkSlowLoad(_ handle: UnsafeMutableRawPointer) {
+        let elapsed = Date().timeIntervalSince(started)
+        guard elapsed > min(Self.slowLoad, Self.loadLimit) else { return }
+        if workerShowsWindow { loadNote = L10n.text("プラグインが画面を表示して応答を待っています。編集ボタンで前面に出せます。") }
+        else if elapsed > Self.loadLimit { faultMessage = L10n.text("プラグインの読込がタイムアウトしました"); vmw_set_fault(handle, 1) }
+        else { loadNote = L10n.text("読込に時間がかかっています…") }
+    }
+    /// A licence or error dialog, for example. Owner and layer need no screen permission.
+    private var workerShowsWindow: Bool {
+        guard let pid = worker?.processIdentifier,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
+        return windows.contains { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid }
     }
     /// Sends a normalized (0...1) parameter value to the plugin (main thread).
     func setParameter(_ index: Int, _ value: Float) {
@@ -330,7 +394,11 @@ final class HostedInsert {
     }
     /// `recoveries` > 0 when this worker replaces one whose editor never acknowledged
     /// the request; a user's own open passes 0 and may be recovered once again.
-    func showEditor(recoveries: Int = 0) { editorRecoveries = recoveries; requestEditor() }
+    func showEditor(recoveries: Int = 0) {
+        editorRecoveries = recoveries; requestEditor()
+        // Still loading: the worker cannot answer, but a dialog it is waiting in can be raised.
+        if isLoading, workerShowsWindow, let pid = worker?.processIdentifier { NSRunningApplication(processIdentifier: pid)?.activate() }
+    }
     /// Asks the plugin to clear its internal buffers before its next block (stream restart).
     func requestPluginReset() { if let handle { vmw_plugin_reset(handle) } }
     /// After a stream restart, missed deadlines for `seconds` do not fault the worker (IO stopped).

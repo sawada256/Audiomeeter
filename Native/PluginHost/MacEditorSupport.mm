@@ -93,6 +93,17 @@ extern "C" int vm_main_loop_nested(void) {
     return nested ? 1 : 0;
 }
 
+// Why macOS refuses to load a bundle (architecture, missing library, signature...), in the
+// system's words. Returns 0, leaving `out` empty, when it finds nothing wrong.
+extern "C" int vm_bundle_load_error(const char* path, char* out, int size) {
+    if (size>0) out[0]=0;
+    NSURL* url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    NSBundle* bundle=[NSBundle bundleWithURL:url];
+    NSError* error=nil;
+    if (bundle && [bundle preflightAndReturnError:&error] && (bundle.loaded || [bundle loadAndReturnError:&error])) return 0;
+    if (size>0 && error) strlcpy(out,(error.localizedFailureReason ?: error.localizedDescription).UTF8String,(size_t)size);
+    return 1;
+}
 // True while macOS asks the application to quit because the user logs out, restarts or
 // shuts down, as opposed to a quit aimed at the worker alone.
 extern "C" int vm_quitting_for_logout(void) {

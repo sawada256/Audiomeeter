@@ -1102,7 +1102,7 @@ extension AppState {
     public func editInsert(target: InsertTarget, id: UUID) {
         guard let slot = hostedInsert(target, id) else { return }
         slot.refresh()
-        if !slot.status.isEmpty && slot.status != L10n.text("読込中…") { restartInsert(target: target, id: id, showEditor: true); return }
+        if !slot.status.isEmpty && !slot.isLoading { restartInsert(target: target, id: id, showEditor: true); return }
         slot.showEditor()
     }
 

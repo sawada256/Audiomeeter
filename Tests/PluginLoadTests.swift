@@ -52,6 +52,9 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
         defer { try? FileManager.default.removeItem(at: folder) }
         setenv("AM_TEST_LOG", log.path, 1); setenv("AM_TEST_COMMAND", command.path, 1)
         try editorNeverShowsADockIcon()
+        try loadFailuresAreNamedAndNotRestarted()
+        try slowLoads()
+        try identifiers()
         try asynchronousState()
         try editorDuringSlowLoadAndDialogs()
         try quitRequests()
@@ -94,6 +97,80 @@ enum AudioConfigurationError: LocalizedError { case message(String); var errorDe
     static func settle(_ slot: HostedInsert, seconds: Double = 15) {
         _ = wait(seconds) { slot.refresh(); return slot.isLoaded || slot.faultCode != 0 }
         for _ in 0..<5 { usleep(100_000); slot.refresh() }
+    }
+
+    // Fault 1 (cannot load) is final; 2 (crash) and 3 (late) are restarted by the app.
+    static func loadFailuresAreNamedAndNotRestarted() throws {
+        let missing = try insert("/nonexistent/Gone.vst3"); settle(missing)
+        precondition(missing.faultCode == 1 && missing.status.contains("Gone.vst3") && missing.workerProcessID == nil, "\(missing.faultCode) \(missing.status)")
+        // An empty bundle, an Intel-only bundle and one whose executable is not a plugin.
+        func bundle(_ name: String, _ executable: (URL) throws -> Void) throws -> String {
+            let root = folder.appendingPathComponent("\(name).vst3"), binary = root.appendingPathComponent("Contents/MacOS/\(name)")
+            try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": name, "CFBundleIdentifier": "local.audiomeeter.test.\(name)", "CFBundlePackageType": "BNDL"], format: .xml, options: 0)
+                .write(to: root.appendingPathComponent("Contents/Info.plist"))
+            try executable(binary); return root.path
+        }
+        func compile(_ binary: URL, _ architecture: String) throws {
+            let source = folder.appendingPathComponent("empty.c"); try Data("int nothing(void) { return 0; }".utf8).write(to: source)
+            let clang = Process(); clang.executableURL = URL(fileURLWithPath: "/usr/bin/clang")
+            clang.arguments = ["-arch", architecture, "-bundle", source.path, "-o", binary.path]
+            try clang.run(); clang.waitUntilExit(); precondition(clang.terminationStatus == 0)
+        }
+        let intel = try insert(bundle("Intel") { try compile($0, "x86_64") }); settle(intel)
+        precondition(intel.faultCode == 1 && intel.status.contains("Intel") && intel.workerProcessID == nil, intel.status)
+        let hollow = try insert(bundle("Hollow") { try compile($0, "arm64") }); settle(hollow)
+        precondition(hollow.faultCode == 1 && hollow.status.contains("読み込めませんでした"), "\(hollow.faultCode) \(hollow.status)")
+        let broken = try insert(bundle("Broken") { try Data("not a program".utf8).write(to: $0) }); settle(broken)
+        precondition(broken.faultCode == 1 && !broken.status.isEmpty, "\(broken.faultCode) \(broken.status)")
+        print("  ", broken.status)
+        let renamed = try insert(identifier: "VST3-Something else-1234-5678"); settle(renamed)
+        precondition(renamed.faultCode == 1 && renamed.status.contains("一覧から選び直してください"), "\(renamed.faultCode) \(renamed.status)")
+        try with(["AM_TEST_LOAD_CRASH": "1"]) {
+            let crash = try insert(); settle(crash)
+            precondition(crash.faultCode == 2 && crash.status == "読込中にプラグインが終了しました", "\(crash.faultCode) \(crash.status)")
+        }
+        pass("Missing, Intel-only, broken and replaced plugins say so and are not relaunched as crashes")
+    }
+
+    static func slowLoads() throws {
+        try with(["AM_TEST_LOAD_SECONDS": "17"]) {
+            let slow = try insert(); var notes = Set<String>()
+            precondition(wait(30) { slow.refresh(); notes.insert(slow.status); return slow.isLoaded || slow.faultCode != 0 })
+            precondition(slow.isLoaded && slow.faultCode == 0 && slow.status.isEmpty, "A 17 s load must complete: \(slow.status)")
+            precondition(notes.contains("読込に時間がかかっています…"), "\(notes)")
+            slow.shutdown()
+        }
+        HostedInsert.loadLimit = 1
+        try with(["AM_TEST_LOAD_SECONDS": "60"]) {
+            let stuck = try insert(); let pid = stuck.workerProcessID!; settle(stuck)
+            precondition(stuck.faultCode == 1 && stuck.status == "プラグインの読込がタイムアウトしました" && kill(pid, 0) != 0, "\(stuck.faultCode) \(stuck.status)")
+        }
+        // A dialog shown while loading waits for the user, however long that takes.
+        try with(["AM_TEST_LOAD_DIALOG": "4"]) {
+            let dialog = try insert(); var notes = Set<String>()
+            precondition(wait(12) { dialog.refresh(); notes.insert(dialog.status); return dialog.isLoaded || dialog.faultCode != 0 })
+            precondition(dialog.isLoaded, "A plugin waiting in a dialog must not be killed: \(dialog.status)")
+            precondition(notes.contains { $0.contains("応答を待っています") }, "\(notes)")
+            dialog.shutdown()
+        }
+        HostedInsert.loadLimit = 180
+        pass("Slow loads and dialogs while loading are waited for; a stuck load ends without a relaunch")
+    }
+
+    static func identifiers() throws {
+        try? FileManager.default.removeItem(at: log)
+        let first = try insert(state: Data("saved".utf8).base64EncodedString()); settle(first)
+        let identifier = first.config.identifier ?? ""
+        precondition(identifier.hasPrefix("VST3-Audiomeeter Test Behaviour-"), identifier)
+        let second = try insert(identifier: identifier); settle(second)
+        precondition(second.isLoaded && second.config.identifier == identifier, second.status)
+        // Same class id under another name: the plugin was renamed by an update.
+        let renamed = identifier.replacingOccurrences(of: "Test Behaviour", with: "Old Name")
+        let third = try insert(identifier: renamed); settle(third)
+        precondition(third.isLoaded && third.config.identifier == identifier, "\(third.status) \(third.config.identifier ?? "")")
+        for slot in [first, second, third] { slot.shutdown() }
+        pass("The loaded class is remembered, found directly, and still found after a rename")
     }
 
     static func asynchronousState() throws {
