@@ -12,16 +12,19 @@ struct FaderSection: View {
     var showsNumbers = true
     let controls: DesktopControlsPreferences
     let onMIDILearn: () -> Void
+    @Environment(\.mixerLayout) private var layout
+    /// 8 + 8 channels on a small screen: every point of a bus column counts.
+    private var tight: Bool { !showsNumbers && layout.busWidth < 74 }
     var body: some View {
         VStack(spacing: 4) {
-            HStack(alignment: .top, spacing: 3) {
+            HStack(alignment: .top, spacing: tight ? 1 : 3) {
                 FaderSliderView(gainDB: $gainDB, height: height, scrollStep: controls.gainStep,
                                 reverseTrackpadScroll: controls.reverseTrackpadScroll ?? true, reverseMouseScroll: controls.reverseMouseScroll ?? true, onMIDILearn: onMIDILearn)
                 FaderScale(numbers: showsNumbers).frame(width: showsNumbers ? 20 : 7, height: height)
-                LiveVUMeterView(meters: meters, target: target, height: height, width: showsNumbers ? 18 : 15)
+                LiveVUMeterView(meters: meters, target: target, height: height, width: showsNumbers ? 18 : tight ? 13 : 15)
             }
             VMValueBox(value: Binding(get: { Double(gainDB) }, set: { gainDB = Float($0) }), range: -60...12, step: 0.1, label: L10n.text("フェーダー"),
-                       format: { $0 <= -59.95 ? "−∞ dB" : String(format: "%+.1f dB", $0) }, width: 66)
+                       format: { $0 <= -59.95 ? "−∞ dB" : String(format: "%+.1f dB", $0) }, width: tight ? 58 : 66)
         }.frame(maxWidth: .infinity)
     }
 }
@@ -74,7 +77,7 @@ public struct FaderSliderView: View {
     public var body: some View {
         FaderDrawing(gain: gainDB, skin: VMTheme.skin).equatable()
             .overlay(VerticalFaderInteraction(gain: $gainDB, scrollStep: scrollStep, reverseTrackpad: reverseTrackpadScroll, reverseMouse: reverseMouseScroll, learn: onMIDILearn))
-            .frame(width: 40, height: height)
+            .frame(minWidth: 34, maxWidth: 40).frame(height: height)
     }
 }
 

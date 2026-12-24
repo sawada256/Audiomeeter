@@ -246,17 +246,18 @@ public struct MixerLayout: Equatable {
     public var channelRow = false
     public static let controlsHeight: CGFloat = 204
     static let spacing: CGFloat = 2
-    private static let narrow = (strip: CGFloat(122), bus: CGFloat(76)), regular = (strip: CGFloat(150), bus: CGFloat(88)), wide = (strip: CGFloat(196), bus: CGFloat(124))
+    private typealias Widths = (strip: CGFloat, bus: CGFloat)
+    /// `compact` lets the full 8 + 8 mixer fit a 13-inch screen without scrolling.
+    private static let compact: Widths = (106, 67), narrow: Widths = (122, 76), regular: Widths = (150, 88), wide: Widths = (196, 124)
+    private static func total(_ size: Widths, _ strips: Int, _ buses: Int) -> CGFloat { CGFloat(strips) * (size.strip + spacing) + CGFloat(buses) * (size.bus + spacing) + 20 }
+    static func minimumWidth(strips: Int, buses: Int, compact small: Bool) -> CGFloat { total(small ? compact : narrow, strips, buses) }
 
     static func fit(_ available: CGSize, strips: Int, buses: Int, channelRow: Bool = false) -> MixerLayout {
-        func total(_ size: (strip: CGFloat, bus: CGFloat)) -> CGFloat {
-            CGFloat(strips) * (size.strip + spacing) + CGFloat(buses) * (size.bus + spacing) + 20
-        }
-        func blend(_ a: (strip: CGFloat, bus: CGFloat), _ b: (strip: CGFloat, bus: CGFloat)) -> (strip: CGFloat, bus: CGFloat) {
-            let t = min(1, max(0, (available.width - total(a)) / max(1, total(b) - total(a))))
+        func blend(_ a: Widths, _ b: Widths) -> Widths {
+            let from = total(a, strips, buses), to = total(b, strips, buses), t = min(1, max(0, (available.width - from) / max(1, to - from)))
             return ((a.strip + (b.strip - a.strip) * t).rounded(.down), (a.bus + (b.bus - a.bus) * t).rounded(.down))
         }
-        let size = available.width < total(regular) ? blend(narrow, regular) : blend(regular, wide)
+        let size = available.width < total(narrow, strips, buses) ? blend(compact, narrow) : available.width < total(regular, strips, buses) ? blend(narrow, regular) : blend(regular, wide)
         // Everything above and below the fader, for the taller of the two strip kinds.
         let fixed: CGFloat = max(392, 356 + (channelRow ? 22 : 0))
         let height = max(fixed + 110, min(fixed + 460, available.height - 12))

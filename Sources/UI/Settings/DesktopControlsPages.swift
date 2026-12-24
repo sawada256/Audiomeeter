@@ -93,7 +93,7 @@ struct MiniMixerPage: View {
             }
             SettingsSection(title: L10n.text("アプリ別トリム"), note: L10n.text("OSの出力先に追従: AudiomeeterならVAIO、Audiomeeter AUXならAUX。専用ドライバーから現在出力中のアプリ一覧を取得します。")) {
                 SettingsToggle(L10n.text("アプリ別トリムを表示"), isOn: b.binding(\.showAppTrims))
-                SettingsRow(title: L10n.text("アプリ別トリムの対象")) { VMPicker(L10n.text("アプリ別トリムの対象"), selection: b.binding(\.appTrimSource), options: MiniMixerAppSource.allCases.map { ($0, $0.name) }, width: 190) }
+                SettingsRow(title: L10n.text("アプリ別トリムの対象")) { VMPicker(L10n.text("アプリ別トリムの対象"), selection: b.binding(\.appTrimSource), options: MiniMixerAppSource.choices(virtualChannels: state.virtualChannelCount).map { ($0, $0.name) }, width: 190) }
             }
         }
     }

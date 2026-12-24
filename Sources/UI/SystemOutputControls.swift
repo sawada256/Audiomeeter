@@ -52,7 +52,7 @@ struct DeviceVolumeBar: View {
                 note(L10n.text("OS音量なし"), L10n.text("このデバイスにはmacOSの音量コントロールがありません。音量はフェーダーで調整します。"))
             }
         } else if bus.isVirtual {
-            note(L10n.text("フェーダーで調整"), L10n.text("B1/B2のOS音量はVAIO/AUXと共通の設定で、通常は100%に維持されます。音量はB1/B2のフェーダーで調整してください。"))
+            note(L10n.text("フェーダーで調整"), L10n.text("仮想出力（B）のOS音量は仮想入力（VAIO/AUX）と共通の設定で、通常は100%に維持されます。音量はBバスのフェーダーで調整してください。"))
         } else {
             Color.clear
         }

@@ -114,7 +114,7 @@ public final class AppState: ObservableObject {
     @Published public var preferredRate: Double?
     public var pluginHostingAvailable: Bool { PluginRuntime.shared.available }
     private var saveWork: DispatchWorkItem?
-    private let isUIPreview = ProcessInfo.processInfo.arguments.contains("--ui-preview") || Bundle.main.bundleIdentifier == "local.audiomeeter.uipreview"
+    let isUIPreview = ProcessInfo.processInfo.arguments.contains("--ui-preview") || Bundle.main.bundleIdentifier == "local.audiomeeter.uipreview"
     private var savedAppTrims: [String: Float] = [:]
 
     private var meterTimer: Timer?
@@ -158,6 +158,9 @@ public final class AppState: ObservableObject {
     @Published var hardwareInputCount = 3
     @Published var physicalBusCount = 3
     @Published var virtualChannelCount = 2
+    /// Drivers of AUX2 and B3; see AppState+Expansion.
+    @Published var expansionStates: [VirtualDevicePublisher.Device: ExpansionState] = [:]
+    var expansionDevicesPending = false
     var layout: ChannelLayout { ChannelLayout(hardwareInputs: hardwareInputCount, physicalBuses: physicalBusCount, virtualChannels: virtualChannelCount) }
     var visibleStrips: [StripID] { layout.strips }
     var visibleBuses: [BusID] { layout.buses }
@@ -381,6 +384,8 @@ public final class AppState: ObservableObject {
         // Load saved settings if any
         loadSettings()
         engine.hiddenTargets = layout.hiddenTargets
+        // The driver remembers its state per Mac, the setting is per user.
+        publishExpansionDevices()
 
         // Setup device manager callback
         deviceManager.onDevicesChanged = { [weak self] _ in
@@ -442,6 +447,7 @@ public final class AppState: ObservableObject {
                 audioError = L10n.text("マスターデバイスのサンプルレートが変更されたため、録音を終了しました。")
             }
             if automaticDeviceRestart { engine.reconcileDevices(deviceManager.devices) }
+            connectExpansionDevices()
         }
         engineSampleRate = engine.engineSampleRate
         engineBufferSize = engine.bufferSize
@@ -496,7 +502,6 @@ public final class AppState: ObservableObject {
                 setBusDevice(bus: .B2, device: outB2)
             }
         }
-
 
         // The third pair (AUX2 / B3) exists only in the expanded layout.
         autoAssignExpansionDevices()

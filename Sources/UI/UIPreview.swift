@@ -5,6 +5,7 @@ import AppKit
 /// saves settings:
 ///   --skin console|studio|live   --size 1260x780
 ///   --show eq|limiter|inserts|picker|apps|order|settings:<page>|guide|macros|routing|diagnostics
+///   --layout 5,5,3                hardware inputs, A buses, virtual pairs
 ///   --demo                        sample levels and names instead of silence
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
 ///   --check-eq                    drags, adds, deletes and undoes EQ points with real events, then quits
@@ -20,6 +21,7 @@ import AppKit
         guard isActive else { return }
         if let size = value("--size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 { window.setContentSize(NSSize(width: size[0], height: size[1])) }
         if ProcessInfo.processInfo.arguments.contains("--demo") { Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in MainActor.assumeIsolated { demo() } } }
+        if let layout = value("--layout")?.split(separator: ",").compactMap({ Int($0) }), layout.count == 3 { AppState.shared.setLayout(hardwareInputs: layout[0], physicalBuses: layout[1], virtualChannels: layout[2]) }
         var target = window
         if let name = value("--show") {
             if let kind = AuxiliaryWindows.Kind(rawValue: name) { AuxiliaryWindows.show(kind); target = NSApp.windows.last { $0 !== window && $0.isVisible } ?? window }

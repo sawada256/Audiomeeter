@@ -123,7 +123,7 @@ struct InsertRackView: View {
 struct AppTrimView: View {
     @ObservedObject var appState: AppState
     let strip: StripID
-    private var items: [AppVolumeItem] { strip == .virtualVAIO ? appState.vaioAppVolumes : appState.auxAppVolumes }
+    private var items: [AppVolumeItem] { appState.appVolumes[strip] ?? [] }
     var body: some View {
         DialogFrame(title: L10n.text("アプリ別音量"), subtitle: strip.shortName, width: 600, height: 380) {
             VStack(alignment: .leading, spacing: 12) {

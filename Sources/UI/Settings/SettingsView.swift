@@ -245,18 +245,87 @@ private struct ChannelsPage: View {
     @ObservedObject var appState: AppState
     var body: some View {
         SettingsPageBody {
-            SettingsSection(title: L10n.text("表示するチャンネル"), note: L10n.text("減らしたチャンネルはデバイスを解放します。割り当ては保存され、増やすと元に戻ります。")) {
+            SettingsSection(title: L10n.text("ミキサーの規模"), note: L10n.text("減らしたチャンネルはデバイスを解放します。割り当ては保存され、増やすと元に戻ります。")) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(Self.sizes.indices, id: \.self) { index in size(Self.sizes[index]) }
+                }
+                Rectangle().fill(VMTheme.panelBorder).frame(height: 1)
                 SettingsRow(title: L10n.text("ハードウェア入力")) {
                     VMSegmented(L10n.text("ハードウェア入力"), selection: Binding(get: { appState.hardwareInputCount }, set: { appState.setLayout(hardwareInputs: $0, physicalBuses: appState.physicalBusCount) }), options: (3...5).map { ($0, "\($0)") }).frame(width: 180)
                 }
                 SettingsRow(title: L10n.text("物理出力バス")) {
                     VMSegmented(L10n.text("物理出力バス"), selection: Binding(get: { appState.physicalBusCount }, set: { appState.setLayout(hardwareInputs: appState.hardwareInputCount, physicalBuses: $0) }), options: (3...5).map { ($0, "A1–A\($0)") }).frame(width: 220)
                 }
-            }.disabled(appState.isStartingAudio)
+                SettingsRow(title: L10n.text("仮想入出力"), note: L10n.text("3組にすると、仮想入力AUX2と仮想出力B3が増えます。")) {
+                    VMSegmented(L10n.text("仮想入出力"), selection: Binding(get: { appState.virtualChannelCount }, set: { appState.setVirtualChannels($0) }), options: (2...3).map { ($0, L10n.text("{0}組", [String($0)])) }).frame(width: 180)
+                }
+            }.disabled(appState.isStartingAudio || appState.recorderPlayer.isRecording)
+            if appState.virtualChannelCount > 2 { expansionDevices }
             SettingsSection(title: L10n.text("信号順序"), note: L10n.text("INSERTの後とLIMITの前は同じ位置です。EQはINSERT群の途中には入りません。変更時は音声が一時停止します。")) {
                 SignalOrderEditor(appState: appState)
             }
         }
+    }
+}
+
+private extension ChannelsPage {
+    struct Size { let title, detail: String; let layout: ChannelLayout }
+    static var sizes: [Size] {
+        [Size(title: L10n.text("標準"), detail: L10n.text("入力5・出力5"), layout: ChannelLayout()),
+         Size(title: L10n.text("ラージ"), detail: L10n.text("入力7・出力7"), layout: ChannelLayout(hardwareInputs: 5, physicalBuses: 5)),
+         Size(title: L10n.text("拡張"), detail: L10n.text("入力8・出力8（AUX2 / B3を追加）"), layout: ChannelLayout(hardwareInputs: 5, physicalBuses: 5, virtualChannels: 3))]
+    }
+    func size(_ size: Size) -> some View {
+        let selected = appState.layout == size.layout
+        return Button { appState.applyLayout(size.layout) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                LayoutPicture(layout: size.layout).frame(height: 54)
+                HStack(spacing: 5) {
+                    Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.system(size: 11))
+                    Text(size.title).font(VMTheme.font(12, .bold))
+                }.foregroundStyle(VMTheme.textPrimary)
+                Text(size.detail).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary).multilineTextAlignment(.leading)
+            }
+            .padding(8).frame(maxWidth: .infinity, alignment: .topLeading).background(VMTheme.panelBackground, in: VMTheme.shape)
+            .overlay(VMTheme.shape.strokeBorder(selected ? VMTheme.textAccent : VMTheme.panelBorder, lineWidth: selected ? 2 : 1)).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    var expansionDevices: some View {
+        SettingsSection(title: L10n.text("追加の仮想デバイス"), note: L10n.text("このモードの間だけmacOSに現れます。ほかの仮想デバイスと同じように、アプリの出力先やマイクとして選べます。")) {
+            ForEach(VirtualDevicePublisher.Device.allCases, id: \.self) { device in
+                let state = appState.expansionStates[device] ?? .missingDriver
+                HStack(spacing: 8) {
+                    Circle().fill(state == .ready ? VMTheme.ledAActive : state == .starting ? VMTheme.ledSoloActive : VMTheme.ledInactive).overlay(Circle().strokeBorder(VMTheme.panelBorder, lineWidth: 1)).frame(width: 9, height: 9)
+                    Text(device.name).font(VMTheme.fontBody)
+                    Spacer()
+                    Text(state == .ready ? L10n.text("使用できます") : state == .starting ? L10n.text("準備中…") : state == .off ? L10n.text("停止中") : L10n.text("ドライバ未インストール")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
+                }
+            }
+            if appState.expansionStates.values.contains(.missingDriver) || appState.expansionStates.isEmpty {
+                SettingsNote(L10n.text("最新のAudiomeeterドライバインストーラーを一度実行すると使えます（管理者の許可が必要です）。以後は切り替えに許可も再起動も要りません。未インストールでも、AUX2とB3のチャンネルにはほかのデバイスを自由に割り当てられます。"))
+                Button(L10n.text("もう一度確認")) { appState.rescanDevices(); appState.publishExpansionDevices() }.buttonStyle(.vm)
+            }
+        }.onAppear { appState.refreshExpansionState() }
+    }
+}
+
+/// Faders of a mixer size: hardware, virtual | A, B.
+private struct LayoutPicture: View {
+    let layout: ChannelLayout
+    var body: some View {
+        Canvas { context, size in
+            let p = VMTheme.p, inputs = layout.strips.sorted { $0.isHardware && !$1.isHardware }, count = CGFloat(ChannelLayout.hardwareRange.upperBound + ChannelLayout.virtualRange.upperBound)
+            let slot = (size.width - 14) / (count * 2)
+            func fader(_ index: Int, _ offset: CGFloat, _ colour: Color) {
+                let x = 2 + offset + slot * CGFloat(index)
+                context.fill(Path(roundedRect: CGRect(x: x + 1, y: 2, width: slot - 2, height: size.height - 4), cornerRadius: p.corner), with: .color(p.raised))
+                context.fill(Path(CGRect(x: x + 1, y: 2, width: slot - 2, height: 4)), with: .color(colour))
+                context.fill(Path(CGRect(x: x + slot / 2 - 0.75, y: 12, width: 1.5, height: size.height - 20)), with: .color(p.track))
+                context.fill(Path(roundedRect: CGRect(x: x + 3, y: size.height * 0.42, width: slot - 6, height: 5), cornerRadius: 1), with: .color(p.capTop))
+            }
+            for (index, strip) in inputs.enumerated() { fader(index, 0, strip.isHardware ? p.textDim : p.virtualText == p.text ? p.busB : p.virtualText) }
+            for (index, bus) in layout.buses.enumerated() { fader(index, slot * count + 10, VMTheme.bus(bus)) }
+        }.accessibilityHidden(true)
     }
 }
 

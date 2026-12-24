@@ -139,7 +139,7 @@ struct InfoSheetView: View {
         DialogFrame(title: L10n.text("Audiomeeter for Mac - セットアップと使用法"), width: 640, height: 520) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    chapter(L10n.text("1. 基本構成とルーティング"), L10n.text("• 入力ストリップの「A1〜A3」を押すと、指定した物理出力（スピーカー/ヘッドホン）から音が出ます。\n• 入力ストリップの「B1」「B2」を押すと、仮想出力（OBSやDiscordへ送る音声）へルーティングされます。"))
+                    chapter(L10n.text("1. 基本構成とルーティング"), L10n.text("• 入力ストリップの「A1」などを押すと、指定した物理出力（スピーカー/ヘッドホン）から音が出ます。\n• 「B1」などを押すと、仮想出力（OBSやDiscordへ送る音声）へルーティングされます。\n• チャンネル数は「設定」→「チャンネル構成」で、入力8・出力8まで増やせます。"))
                     chapter(L10n.text("2. 仮想入力（VAIO / AUX）のMac側設定"), L10n.text("• システム音声（YouTubeやiTunes等）: Macの「システム設定」→「サウンド」→「出力」で「Audiomeeter」を選択し、ソフト上の「AUDIOMEETER VAIO」の入力にAudiomeeterを割り当てます。\n• 通話音声（DiscordやZoom）: 通話アプリの出力先を「Audiomeeter AUX」に設定し、ソフト上の「AUDIOMEETER AUX」で受信します。"))
                     chapter(L10n.text("3. 仮想出力（B1 / B2）でDiscordやOBSに声を届ける"), L10n.text("• Master Sectionの「B1」の出力先を「Audiomeeter B1」に設定します。\n• DiscordやOBS側のマイク（入力）デバイスで同じ「Audiomeeter B1」を選択することで、マイク音声＋PC音声を自在にミックスした音を配信や通話に流せます。"))
                     chapter(L10n.text("4. 高度な最適化（クロックドリフト補正）"), L10n.text("• 独立したデバイス間のクロックずれを適応型補正で軽減します。安定性はデバイスやバッファ設定にも依存するため、実際の構成で確認してください。"))

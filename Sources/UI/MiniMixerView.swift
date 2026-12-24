@@ -13,8 +13,8 @@ struct MiniMixerView: View {
         case .automatic: return state.systemOutputStrip.map { [$0] } ?? []
         case .vaio: return [.virtualVAIO]
         case .aux: return [.virtualAUX]
-        case .aux2: return [.virtualAUX2]
-        case .both: return [.virtualVAIO, .virtualAUX]
+        case .aux2: return state.isVisible(.strip(.virtualAUX2)) ? [.virtualAUX2] : []
+        case .both: return state.visibleStrips.filter(\.isVirtual)
         }
     }
     private func gain(_ target: InsertTarget) -> Binding<Double> {
@@ -29,7 +29,7 @@ struct MiniMixerView: View {
     }
     private func appGain(strip: StripID, item: AppVolumeItem) -> Binding<Double> {
         Binding<Double>(get: {
-            let items: [AppVolumeItem] = strip == .virtualVAIO ? state.vaioAppVolumes : state.auxAppVolumes
+            let items: [AppVolumeItem] = state.appVolumes[strip] ?? []
             let found: AppVolumeItem? = items.first(where: { $0.pid == item.pid })
             let value: Float = found?.volume ?? item.volume
             return Double(value)
@@ -63,13 +63,13 @@ struct MiniMixerView: View {
             }
             if preferences.showAppTrims {
                 Rectangle().fill(VMTheme.panelBorder).frame(height: 1)
-                if trimStrips.isEmpty { Text(L10n.text("OSの出力先がVAIO／AUXではありません")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary) }
+                if trimStrips.isEmpty { Text(L10n.text("OSの出力先がAudiomeeterの仮想入力ではありません")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary) }
                 ForEach(trimStrips) { strip in
                     Text("\(strip.shortName) • APPS").font(VMTheme.font(10, .bold))
                     if state.appTrimSupported[strip] != true {
                         Text(state.appTrimErrors[strip] ?? L10n.text("アプリ別トリムを取得中…")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary)
                     } else {
-                        let items = strip == .virtualVAIO ? state.vaioAppVolumes : state.auxAppVolumes
+                        let items = state.appVolumes[strip] ?? []
                         if items.isEmpty { Text(L10n.text("出力中のアプリなし")).font(VMTheme.fontNote).foregroundStyle(VMTheme.textSecondary) }
                         if !items.isEmpty { ScrollView {
                         ForEach(items) { item in
