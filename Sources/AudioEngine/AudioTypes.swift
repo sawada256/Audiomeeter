@@ -362,6 +362,21 @@ public enum InputPadMode: String, Codable, CaseIterable {
     }
 }
 
+/// Physical channels of a strip or bus. A mapping to a channel its device lacks stays silent on
+/// purpose (another microphone must not take its place), so choosing a smaller device
+/// has to drop a mapping made for a larger one.
+protocol ChannelMapped { var channelOffset: Int? { get set }; var leftChannel: Int? { get set }; var rightChannel: Int? { get set } }
+extension ChannelMapped {
+    /// true if the mapping did not fit and now is the first pair.
+    mutating func fitChannels(to count: Int) -> Bool {
+        guard count > 0, max(channelOffset ?? 0, leftChannel ?? 0, rightChannel ?? 0) >= count else { return false }
+        channelOffset = 0; leftChannel = nil; rightChannel = nil
+        return true
+    }
+}
+extension StripSettings: ChannelMapped {}
+extension BusSettings: ChannelMapped {}
+
 public struct StripSettings: Codable, Equatable {
     public var deviceUID: String?
     /// Last known name of `deviceUID`, shown while that device is unplugged.

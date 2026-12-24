@@ -366,12 +366,17 @@ public final class AppState: ObservableObject {
     private var appQueryInFlight = false
     private var appTrimRevision = 0
     private var isShuttingDown = false
+    private var recorderChanges: Set<AnyCancellable> = []
     let engine = AudiomeeterEngine.shared
     private let deviceManager = AudioDeviceManager.shared
 
     public init() {
         // Link recorder to engine
         engine.recorderPlayer = recorderPlayer
+        // Views of the mixer show these two; the rest (position, levels) changes many times a
+        // second and is observed only by the recorder deck.
+        Publishers.Merge(recorderPlayer.$isRecording.removeDuplicates().map { _ in () }, recorderPlayer.$playbackRouting.removeDuplicates().map { _ in () })
+            .sink { [weak self] in self?.objectWillChange.send() }.store(in: &recorderChanges)
 
         // Initialize default strip and bus settings
         for strip in StripID.allCases {
@@ -571,6 +576,7 @@ public final class AppState: ObservableObject {
         guard !isStartingAudio else { return }
         strips[strip]?.deviceUID = device?.uid
         strips[strip]?.deviceName = device?.name
+        if let device, strips[strip]?.fitChannels(to: device.inChannels) == true { engine.updateStripSettings(strip: strip) { _ = $0.fitChannels(to: device.inChannels) } }
         if let source = InternalBusRouting.source(device?.uid) {
             strips[strip]?.routing[source] = false
             if InternalBusRouting.hasCycle(strips) {
@@ -591,6 +597,7 @@ public final class AppState: ObservableObject {
         }
         buses[bus]?.deviceUID = device?.uid
         buses[bus]?.deviceName = device?.name
+        if let device, buses[bus]?.fitChannels(to: device.outChannels) == true { engine.updateBusSettings(bus: bus) { _ = $0.fitChannels(to: device.outChannels) } }
         if bus == .A1 {
             masterA1DeviceName = device?.name ?? "Select A1 Master Device"
             engineSampleRate = device?.sampleRate ?? 48000.0

@@ -50,6 +50,10 @@ struct AudioRegressionTests {
     }
 
     static func testGroupedBuffers() {
+        // Choosing a smaller device drops a mapping it can not serve, and only that.
+        var mapped = BusSettings(); mapped.leftChannel = 10; mapped.rightChannel = 11
+        precondition(!mapped.fitChannels(to: 12) && mapped.leftChannel == 10 && !mapped.fitChannels(to: 0) && mapped.rightChannel == 11)
+        precondition(mapped.fitChannels(to: 2) && mapped.leftChannel == nil && mapped.rightChannel == nil && mapped.channelOffset == 0)
         let list = AudioBufferList.allocate(maximumBuffers: 2)
         defer { list.unsafeMutablePointer.deallocate() }
         let a = UnsafeMutablePointer<Float>.allocate(capacity: 8)
