@@ -40,6 +40,17 @@ import CoreAudio
         out = settle([.virtualVAIO, .virtualAUX2])
         precondition(near(out[.A1], 0.2) && near(out[.B1], 0.1) && near(out[.B3], 0.1) && near(out[.A2], 0.1), "Shown again: \(out)")
 
+        // The default 3+2 layout, as every app launch sets it: six hidden channels at once.
+        reset()
+        engine.hiddenTargets = ChannelLayout().hiddenTargets
+        engine.updateStripSettings(strip: .virtualVAIO) { $0.routing = RoutingMatrix(a1: true, b1: true, a4: true) }
+        engine.updateStripSettings(strip: .virtualAUX) { $0.routing = RoutingMatrix(a1: true, b2: true) }
+        engine.updateStripSettings(strip: .hardware5) { $0.routing = RoutingMatrix(a1: true); $0.isSolo = true }
+        out = settle([.virtualVAIO, .virtualAUX, .hardware5])
+        precondition(near(out[.A1], 0.2) && near(out[.B1], 0.1) && near(out[.B2], 0.1), "Default layout mixes its visible channels: \(out)")
+        precondition(out[.A4] == 0 && out[.A5] == 0 && out[.B3] == 0)
+        engine.hiddenTargets = []
+
         // Releasing and restoring the device, as the layout setting does.
         let device = AudioDeviceInfo(id: 4242, name: "Interface", uid: "interface", inChannels: 2, outChannels: 2, sampleRate: 48000)
         engine.setOfflineMaster(4242) // Same device as A1: served directly, so no HAL device is opened.
