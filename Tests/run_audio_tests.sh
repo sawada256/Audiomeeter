@@ -39,6 +39,11 @@ clang -O2 -Wno-format-extra-args -framework CoreAudio -framework CoreFoundation 
 .build/audio-tests/driver-duplex
 clang -O2 -Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -framework Accelerate Tests/DriverOnDemandTests.c -o .build/audio-tests/driver-on-demand
 .build/audio-tests/driver-on-demand
+# Switching the real AUX2/B3 devices is opt-in: it needs the installed drivers and changes
+# the Mac's device list for a few seconds.
+swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/AudioDeviceManager.swift Sources/AudioEngine/VirtualDevicePublisher.swift Tests/VirtualDevicePublisherTests.swift -o .build/audio-tests/virtual-device-publisher
+.build/audio-tests/virtual-device-publisher
+if [ "${VM_TEST_ON_DEMAND_HAL:-0}" = 1 ]; then .build/audio-tests/virtual-device-publisher --installed; fi
 swiftc Sources/Localization/Localization.swift Sources/Localization/EnglishCatalog.swift Sources/Localization/JapaneseCatalog.swift "${SWIFT_FLAGS[@]}" Sources/AudioEngine/AudioTypes.swift Sources/AudioEngine/LatencyCompensation.swift Sources/AudioEngine/PluginInserts.swift Tests/PluginWorkerTests.swift -o .build/audio-tests/plugin-worker
 .build/audio-tests/plugin-worker
 clang -O2 -I Native/Realtime/include Tests/WorkerBridgeTests.c -o .build/audio-tests/worker-bridge

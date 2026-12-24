@@ -391,5 +391,9 @@ enum EnglishCatalog {
     "録音形式": "Recording format",
     "再生位置": "Playback position",
     "上へ移動": "Move up",
-    "下へ移動": "Move down",]
+    "下へ移動": "Move down",
+    "{0}のドライバが見つかりません。最新のドライバをインストールしてください。": "The {0} driver was not found. Install the latest drivers.",
+    "{0}を表示できませんでした (OSStatus {1})。": "Could not show {0} (OSStatus {1}).",
+    "{0}を非表示にできませんでした (OSStatus {1})。": "Could not hide {0} (OSStatus {1}).",
+    ]
 }
