@@ -263,8 +263,20 @@ static AudioServerPlugInHostRef     gPlugIn_Host                        = NULL;
 
 static CFStringRef                  gBox_Name                           = NULL;
 
+// VM_ON_DEMAND=1 builds a driver whose device macOS does not see until a client turns it
+// on. The box's "acquired" state already means "this box's devices are available to the
+// system", is persisted, and drives the device lists, so it is the one published flag;
+// VM_PUBLISHED on the plug-in object and kAudioBoxPropertyAcquired are two names for it.
+#ifndef VM_ON_DEMAND
+#define VM_ON_DEMAND 0
+#endif
+
 #ifndef kBox_Aquired
+#if VM_ON_DEMAND
+#define                             kBox_Aquired                 	false
+#else
 #define                             kBox_Aquired                 	true
+#endif
 #endif
 static Boolean                      gBox_Acquired                       = kBox_Aquired;
 
@@ -625,6 +637,74 @@ static bool is_valid_sample_rate(Float64 sample_rate)
 
     return false;
 }
+
+#if VM_ON_DEMAND
+#pragma mark On-demand publishing
+
+#define VM_PUBLISHED 0x766d7062 /* vmpb: CFBoolean on the plug-in object, settable */
+
+static pthread_mutex_t gVMPublishMutex = PTHREAD_MUTEX_INITIALIZER;
+
+static bool VMIsPublished(void)
+{
+    pthread_mutex_lock(&gPlugIn_StateMutex);
+    bool published = gBox_Acquired;
+    pthread_mutex_unlock(&gPlugIn_StateMutex);
+    return published;
+}
+
+// Every object the plug-in publishes: the box always, both endpoints only while published.
+static UInt32 VMOwnedObjects(AudioObjectID objects[3])
+{
+    objects[0] = kObjectID_Box;
+    objects[1] = kObjectID_Device;
+    objects[2] = kObjectID_Device2;
+    return VMIsPublished() ? 3 : 1;
+}
+
+// Adding or removing a device changes the plug-in object, not a device's structure, so it
+// is announced with PropertiesChanged rather than RequestDeviceConfigurationChange. Nothing
+// here touches IO state: the host still finishes with a removed device (StopIO,
+// RemoveDeviceClient, cycles already in flight) after the flag has changed.
+static void VMSetPublished(bool published)
+{
+    // Serializes whole transitions, so storage ends up with the last value set, without
+    // holding the state lock (which the IO and property paths need) across a host call.
+    pthread_mutex_lock(&gVMPublishMutex);
+    pthread_mutex_lock(&gPlugIn_StateMutex);
+    bool changed = gBox_Acquired != published;
+    gBox_Acquired = published;
+    pthread_mutex_unlock(&gPlugIn_StateMutex);
+    if (changed)
+    {
+        if (gPlugIn_Host->WriteToStorage(gPlugIn_Host, CFSTR("box acquired"), published ? kCFBooleanTrue : kCFBooleanFalse) != 0)
+        {
+            syslog(LOG_ERR, "%s: could not store the published state; it will not survive a restart of coreaudiod", kDriver_Name);
+        }
+        // Asynchronous, as for the box: the host may call back into the driver from these.
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            if (!published)
+            {
+                AudioObjectPropertyAddress alive = { kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+                gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_Device, 1, &alive);
+                gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_Device2, 1, &alive);
+            }
+            AudioObjectPropertyAddress box[] = {
+                { kAudioBoxPropertyAcquired, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+                { kAudioBoxPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain }
+            };
+            gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_Box, 2, box);
+            AudioObjectPropertyAddress plugIn[] = {
+                { kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+                { kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+                { VM_PUBLISHED, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain }
+            };
+            gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_PlugIn, 3, plugIn);
+        });
+    }
+    pthread_mutex_unlock(&gVMPublishMutex);
+}
+#endif
 
 #pragma mark Factory
 
@@ -1434,6 +1514,10 @@ static Boolean	BlackHole_HasPlugInProperty(AudioServerPlugInDriverRef inDriver, 
 		case kAudioPlugInPropertyDeviceList:
 		case kAudioPlugInPropertyTranslateUIDToDevice:
 		case kAudioPlugInPropertyResourceBundle:
+#if VM_ON_DEMAND
+		case kAudioObjectPropertyCustomPropertyInfoList:
+		case VM_PUBLISHED:
+#endif
 			theAnswer = true;
 			break;
 	};
@@ -1473,8 +1557,16 @@ static OSStatus	BlackHole_IsPlugInPropertySettable(AudioServerPlugInDriverRef in
 		case kAudioPlugInPropertyDeviceList:
 		case kAudioPlugInPropertyTranslateUIDToDevice:
 		case kAudioPlugInPropertyResourceBundle:
+#if VM_ON_DEMAND
+		case kAudioObjectPropertyCustomPropertyInfoList:
+#endif
 			*outIsSettable = false;
 			break;
+#if VM_ON_DEMAND
+		case VM_PUBLISHED:
+			*outIsSettable = true;
+			break;
+#endif
 		
 		default:
 			theAnswer = kAudioHardwareUnknownPropertyError;
@@ -1522,6 +1614,12 @@ static OSStatus	BlackHole_GetPlugInPropertyDataSize(AudioServerPlugInDriverRef i
 			break;
 			
 		case kAudioObjectPropertyOwnedObjects:
+#if VM_ON_DEMAND
+			{
+				AudioObjectID owned[3];
+				*outDataSize = VMOwnedObjects(owned) * sizeof(AudioObjectID);
+			}
+#else
 			if(gBox_Acquired)
 			{
 				*outDataSize = 2 * sizeof(AudioClassID);
@@ -1530,6 +1628,7 @@ static OSStatus	BlackHole_GetPlugInPropertyDataSize(AudioServerPlugInDriverRef i
 			{
 				*outDataSize = sizeof(AudioClassID);
 			}
+#endif
 			break;
 			
 		case kAudioPlugInPropertyBoxList:
@@ -1540,8 +1639,22 @@ static OSStatus	BlackHole_GetPlugInPropertyDataSize(AudioServerPlugInDriverRef i
 			*outDataSize = sizeof(AudioObjectID);
 			break;
 			
+#if VM_ON_DEMAND
+		case kAudioObjectPropertyCustomPropertyInfoList:
+			*outDataSize = sizeof(AudioServerPlugInCustomPropertyInfo);
+			break;
+
+		case VM_PUBLISHED:
+			*outDataSize = sizeof(CFPropertyListRef);
+			break;
+#endif
+
 		case kAudioPlugInPropertyDeviceList:
+#if VM_ON_DEMAND
+			if(VMIsPublished())
+#else
 			if(gBox_Acquired)
+#endif
 			{
 				*outDataSize = sizeof(AudioClassID)*2;
 			}
@@ -1624,6 +1737,13 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
 			//	case, only that number of items will be returned
 			theNumberItemsToFetch = inDataSize / sizeof(AudioObjectID);
 			
+#if VM_ON_DEMAND
+			{
+				AudioObjectID owned[3];
+				theNumberItemsToFetch = minimum(theNumberItemsToFetch, VMOwnedObjects(owned));
+				memcpy(outData, owned, theNumberItemsToFetch * sizeof(AudioObjectID));
+			}
+#else
 			//	Clamp that to the number of boxes this driver implements (which is just 1)
 			if(theNumberItemsToFetch > (gBox_Acquired ? 2 : 1))
 			{
@@ -1640,6 +1760,7 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
 			{
 				((AudioObjectID*)outData)[0] = kObjectID_Box;
 			}
+#endif
 			
 			//	Return how many bytes we wrote to
 			*outDataSize = theNumberItemsToFetch * sizeof(AudioClassID);
@@ -1709,12 +1830,17 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
 			//	case, only that number of items will be returned
 			theNumberItemsToFetch = inDataSize / sizeof(AudioObjectID);
 			
+#if VM_ON_DEMAND
+			//	one read of the flag, so that a concurrent change cannot split the clamp
+			theNumberItemsToFetch = minimum(theNumberItemsToFetch, VMIsPublished() ? 2 : 0);
+#else
 			//	Clamp that to the number of devices this driver implements (which is just 1 if the
 			//	box has been acquired)
 			if(theNumberItemsToFetch > (gBox_Acquired ? 2 : 0))
 			{
 				theNumberItemsToFetch = (gBox_Acquired ? 2 : 0);
 			}
+#endif
 			
 			//	Write the devices' object IDs into the return value
 			if(theNumberItemsToFetch > 1)
@@ -1746,6 +1872,13 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
 			CFStringRef deviceUID = get_device_uid();
             CFStringRef device2UID = get_device2_uid();
 
+#if VM_ON_DEMAND
+			if(!VMIsPublished())
+			{
+				*((AudioObjectID*)outData) = kAudioObjectUnknown;
+			}
+			else
+#endif
 			if(CFStringCompare(*((CFStringRef*)inQualifierData), deviceUID, 0) == kCFCompareEqualTo)
 			{
 				*((AudioObjectID*)outData) = kObjectID_Device;
@@ -1772,6 +1905,21 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
 			*outDataSize = sizeof(CFStringRef);
 			break;
 			
+#if VM_ON_DEMAND
+		case kAudioObjectPropertyCustomPropertyInfoList:
+			//	The host only marshals custom properties that are declared here.
+			FailWithAction(inDataSize < sizeof(AudioServerPlugInCustomPropertyInfo), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: not enough space for the return value of kAudioObjectPropertyCustomPropertyInfoList for the plug-in");
+			*((AudioServerPlugInCustomPropertyInfo*)outData) = (AudioServerPlugInCustomPropertyInfo){ VM_PUBLISHED, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone };
+			*outDataSize = sizeof(AudioServerPlugInCustomPropertyInfo);
+			break;
+
+		case VM_PUBLISHED:
+			FailWithAction(inDataSize < sizeof(CFPropertyListRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: not enough space for the return value of VM_PUBLISHED");
+			*((CFPropertyListRef*)outData) = CFRetain(VMIsPublished() ? kCFBooleanTrue : kCFBooleanFalse);
+			*outDataSize = sizeof(CFPropertyListRef);
+			break;
+#endif
+
 		default:
 			theAnswer = kAudioHardwareUnknownPropertyError;
 			break;
@@ -1803,6 +1951,16 @@ static OSStatus	BlackHole_SetPlugInPropertyData(AudioServerPlugInDriverRef inDri
 	//	property in the BlackHole_GetPlugInPropertyData() method.
 	switch(inAddress->mSelector)
 	{
+#if VM_ON_DEMAND
+		case VM_PUBLISHED:
+			{
+				FailWithAction(inData == NULL || inDataSize != sizeof(CFPropertyListRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_SetPlugInPropertyData: wrong size for the data for VM_PUBLISHED");
+				CFPropertyListRef value = *(const CFPropertyListRef*)inData;
+				FailWithAction(value == NULL || CFGetTypeID(value) != CFBooleanGetTypeID(), theAnswer = kAudioHardwareIllegalOperationError, Done, "BlackHole_SetPlugInPropertyData: VM_PUBLISHED takes a CFBoolean");
+				VMSetPublished(CFBooleanGetValue((CFBooleanRef)value));
+			}
+			break;
+#endif
 		default:
 			theAnswer = kAudioHardwareUnknownPropertyError;
 			break;
@@ -2290,6 +2448,9 @@ static OSStatus	BlackHole_SetBoxPropertyData(AudioServerPlugInDriverRef inDriver
 			//	When the box is acquired, it means the contents, namely the device, are available to the system
 			{
 				FailWithAction(inDataSize != sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_SetBoxPropertyData: wrong size for the data for kAudioBoxPropertyAcquired");
+#if VM_ON_DEMAND
+				VMSetPublished(*((const UInt32*)inData) != 0);
+#else
 				pthread_mutex_lock(&gPlugIn_StateMutex);
 				if(gBox_Acquired != (*((UInt32*)inData) != 0))
 				{
@@ -2314,6 +2475,7 @@ static OSStatus	BlackHole_SetBoxPropertyData(AudioServerPlugInDriverRef inDriver
 																									});
 				}
 				pthread_mutex_unlock(&gPlugIn_StateMutex);
+#endif
 			}
 			break;
 			
@@ -2776,7 +2938,11 @@ static OSStatus	BlackHole_GetDevicePropertyData(AudioServerPlugInDriverRef inDri
 			//	not uncommon for a device to be dead but still momentarily available in the
 			//	device list. In the case of this device, it will always be alive.
 			FailWithAction(inDataSize < sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetDevicePropertyData: not enough space for the return value of kAudioDevicePropertyDeviceIsAlive for the device");
+#if VM_ON_DEMAND
+			*((UInt32*)outData) = VMIsPublished() ? 1 : 0;
+#else
 			*((UInt32*)outData) = 1;
+#endif
 			*outDataSize = sizeof(UInt32);
 			break;
 
@@ -4501,6 +4667,15 @@ static OSStatus	BlackHole_StartIO(AudioServerPlugInDriverRef inDriver, AudioObje
 	//	we need to hold the state lock
 	pthread_mutex_lock(&gPlugIn_StateMutex);
 	
+#if VM_ON_DEMAND
+    // An unpublished device takes no new IO. Stopping, and cycles of IO that was already
+    // running, are never refused.
+    if (!gBox_Acquired)
+    {
+        pthread_mutex_unlock(&gPlugIn_StateMutex);
+        return kAudioHardwareBadDeviceError;
+    }
+#endif
     
     if (inDeviceObjectID == kObjectID_Device) { gDevice_IOIsRunning += 1; }
     if (inDeviceObjectID == kObjectID_Device2) { gDevice2_IOIsRunning += 1; }

@@ -5,7 +5,19 @@ static OSStatus setTrim(AudioObjectPropertyAddress* address, VMClientValue trim)
     OSStatus status = BlackHole_SetPropertyData(gAudioServerPlugInDriverRef, kObjectID_Device, 1001, address, 0, NULL, sizeof(payload), &payload);
     CFRelease(payload); return status;
 }
+// The always-present drivers must not pick up the on-demand build's behaviour.
+static void checkAlwaysPublished(void) {
+    AudioObjectPropertyAddress address = {kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, 0};
+    AudioObjectID ids[4] = {0}; UInt32 size = sizeof(ids);
+    assert(!BlackHole_GetPropertyData(gAudioServerPlugInDriverRef, kObjectID_PlugIn, 0, &address, 0, NULL, size, &size, ids));
+    assert(size == 2 * sizeof(AudioObjectID) && ids[0] == kObjectID_Device && ids[1] == kObjectID_Device2);
+    address.mSelector = 0x766d7062; // vmpb
+    assert(!BlackHole_HasProperty(gAudioServerPlugInDriverRef, kObjectID_PlugIn, 0, &address));
+    address.mSelector = kAudioObjectPropertyCustomPropertyInfoList;
+    assert(!BlackHole_HasProperty(gAudioServerPlugInDriverRef, kObjectID_PlugIn, 0, &address));
+}
 int main(void) {
+    checkAlwaysPublished();
     AudioObjectPropertyAddress custom = {kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal, 0};
     AudioServerPlugInCustomPropertyInfo info[3]; UInt32 infoSize = sizeof(info);
     assert(BlackHole_GetPropertyData(gAudioServerPlugInDriverRef, kObjectID_Device, 1001, &custom, 0, NULL, infoSize, &infoSize, info) == 0);
