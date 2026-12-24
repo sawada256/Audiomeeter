@@ -2,14 +2,21 @@ import Foundation
 import Accelerate
 
 /// Biquad Filter Coefficients and State for 3-band EQ
+///
+/// Coefficients and state are Double. In Float, a filter far below the sample rate
+/// has a1 near -2 and a2 near 1, where one ulp is 1.2e-7 and 6e-8, while the pole
+/// position is carried by 1 + a1 + a2, about (2*pi*f/rate)^2: 4e-7 for 20 Hz at
+/// 192 kHz. The rounded coefficients then describe a different filter (a +12 dB,
+/// Q 4 peak at 20 Hz measured +7 dB at 192 kHz, and 1 dB off beside the peak at
+/// 96 kHz). The samples themselves stay Float.
 public struct BiquadFilter {
-    private var b0: Float = 1.0, b1: Float = 0.0, b2: Float = 0.0
-    private var a1: Float = 0.0, a2: Float = 0.0
-    private var x1_L: Float = 0.0, x2_L: Float = 0.0, y1_L: Float = 0.0, y2_L: Float = 0.0
-    private var x1_R: Float = 0.0, x2_R: Float = 0.0, y1_R: Float = 0.0, y2_R: Float = 0.0
+    private var b0 = 1.0, b1 = 0.0, b2 = 0.0
+    private var a1 = 0.0, a2 = 0.0
+    private var x1_L = 0.0, x2_L = 0.0, y1_L = 0.0, y2_L = 0.0
+    private var x1_R = 0.0, x2_R = 0.0, y1_R = 0.0, y2_R = 0.0
     // Coefficients currently applied by processBlock; they ramp toward the targets above,
     // so EQ edits glide over one block instead of stepping (zipper noise).
-    private var c0: Float = 1, c1: Float = 0, c2: Float = 0, d1: Float = 0, d2: Float = 0
+    private var c0 = 1.0, c1 = 0.0, c2 = 0.0, d1 = 0.0, d2 = 0.0
     private var primed = false
 
     public init() {}
@@ -32,49 +39,48 @@ public struct BiquadFilter {
         guard frames > 0 else { return }
         if !primed { c0 = b0; c1 = b1; c2 = b2; d1 = a1; d2 = a2; primed = true }
         let ramp = !isSettled
-        let scale = 1 / Float(frames)
+        let scale = 1 / Double(frames)
         let s0 = (b0 - c0) * scale, s1 = (b1 - c1) * scale, s2 = (b2 - c2) * scale, t1 = (a1 - d1) * scale, t2 = (a2 - d2) * scale
         for i in 0..<frames {
             if ramp { c0 += s0; c1 += s1; c2 += s2; d1 += t1; d2 += t2 }
-            let left = buffer[i * 2], right = buffer[i * 2 + 1]
+            let left = Double(buffer[i * 2]), right = Double(buffer[i * 2 + 1])
             let outL = c0 * left + c1 * x1_L + c2 * x2_L - d1 * y1_L - d2 * y2_L
             x2_L = x1_L; x1_L = left; y2_L = y1_L; y1_L = outL
             let outR = c0 * right + c1 * x1_R + c2 * x2_R - d1 * y1_R - d2 * y2_R
             x2_R = x1_R; x1_R = right; y2_R = y1_R; y1_R = outR
-            buffer[i * 2] = outL; buffer[i * 2 + 1] = outR
+            buffer[i * 2] = Float(outL); buffer[i * 2 + 1] = Float(outR)
         }
         if ramp { c0 = b0; c1 = b1; c2 = b2; d1 = a1; d2 = a2 }
     }
 
-    public mutating func setLowShelf(sampleRate: Float, cutoffHz: Float = 100.0, gainDB: Float) {
-        if abs(gainDB) < 0.05 {
-            b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
-            return
-        }
-        let A = powf(10.0, gainDB / 40.0)
-        let w0 = 2.0 * Float.pi * cutoffHz / sampleRate
-        let cosw0 = cosf(w0)
-        let sinw0 = sinf(w0)
-        let alpha = sinw0 / 2.0 * sqrtf((A + 1.0 / A) * (1.0 / 0.707 - 1.0) + 2.0)
+    private mutating func setIdentity() { b0 = 1; b1 = 0; b2 = 0; a1 = 0; a2 = 0 }
 
-        let a0 = (A + 1.0) + (A - 1.0) * cosw0 + 2.0 * sqrtf(A) * alpha
-        b0 = (A * ((A + 1.0) - (A - 1.0) * cosw0 + 2.0 * sqrtf(A) * alpha)) / a0
+    /// Shelf "alpha" for the slope S = 0.707 (RBJ cookbook), a gentle shelf without overshoot.
+    private static func shelfAlpha(sinw0: Double, A: Double) -> Double {
+        sinw0 / 2.0 * ((A + 1.0 / A) * (1.0 / 0.707 - 1.0) + 2.0).squareRoot()
+    }
+
+    public mutating func setLowShelf(sampleRate: Float, cutoffHz: Float = 100.0, gainDB: Float) {
+        if abs(gainDB) < 0.05 { setIdentity(); return }
+        let A = pow(10.0, Double(gainDB) / 40.0)
+        let w0 = 2.0 * Double.pi * Double(cutoffHz) / Double(sampleRate)
+        let cosw0 = cos(w0)
+        let root = 2.0 * A.squareRoot() * Self.shelfAlpha(sinw0: sin(w0), A: A)
+
+        let a0 = (A + 1.0) + (A - 1.0) * cosw0 + root
+        b0 = (A * ((A + 1.0) - (A - 1.0) * cosw0 + root)) / a0
         b1 = (2.0 * A * ((A - 1.0) - (A + 1.0) * cosw0)) / a0
-        b2 = (A * ((A + 1.0) - (A - 1.0) * cosw0 - 2.0 * sqrtf(A) * alpha)) / a0
+        b2 = (A * ((A + 1.0) - (A - 1.0) * cosw0 - root)) / a0
         a1 = (-2.0 * ((A - 1.0) + (A + 1.0) * cosw0)) / a0
-        a2 = ((A + 1.0) + (A - 1.0) * cosw0 - 2.0 * sqrtf(A) * alpha) / a0
+        a2 = ((A + 1.0) + (A - 1.0) * cosw0 - root) / a0
     }
 
     public mutating func setPeaking(sampleRate: Float, freqHz: Float = 1000.0, Q: Float = 1.0, gainDB: Float) {
-        if abs(gainDB) < 0.05 {
-            b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
-            return
-        }
-        let A = powf(10.0, gainDB / 40.0)
-        let w0 = 2.0 * Float.pi * freqHz / sampleRate
-        let cosw0 = cosf(w0)
-        let sinw0 = sinf(w0)
-        let alpha = sinw0 / (2.0 * Q)
+        if abs(gainDB) < 0.05 { setIdentity(); return }
+        let A = pow(10.0, Double(gainDB) / 40.0)
+        let w0 = 2.0 * Double.pi * Double(freqHz) / Double(sampleRate)
+        let cosw0 = cos(w0)
+        let alpha = sin(w0) / (2.0 * Double(Q))
 
         let a0 = 1.0 + alpha / A
         b0 = (1.0 + alpha * A) / a0
@@ -85,29 +91,28 @@ public struct BiquadFilter {
     }
 
     public mutating func setHighShelf(sampleRate: Float, cutoffHz: Float = 8000.0, gainDB: Float) {
-        if abs(gainDB) < 0.05 {
-            b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0
-            return
-        }
-        let A = powf(10.0, gainDB / 40.0)
-        let w0 = 2.0 * Float.pi * cutoffHz / sampleRate
-        let cosw0 = cosf(w0)
-        let sinw0 = sinf(w0)
-        let alpha = sinw0 / 2.0 * sqrtf((A + 1.0 / A) * (1.0 / 0.707 - 1.0) + 2.0)
+        if abs(gainDB) < 0.05 { setIdentity(); return }
+        let A = pow(10.0, Double(gainDB) / 40.0)
+        let w0 = 2.0 * Double.pi * Double(cutoffHz) / Double(sampleRate)
+        let cosw0 = cos(w0)
+        let root = 2.0 * A.squareRoot() * Self.shelfAlpha(sinw0: sin(w0), A: A)
 
-        let a0 = (A + 1.0) - (A - 1.0) * cosw0 + 2.0 * sqrtf(A) * alpha
-        b0 = (A * ((A + 1.0) + (A - 1.0) * cosw0 + 2.0 * sqrtf(A) * alpha)) / a0
+        let a0 = (A + 1.0) - (A - 1.0) * cosw0 + root
+        b0 = (A * ((A + 1.0) + (A - 1.0) * cosw0 + root)) / a0
         b1 = (-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw0)) / a0
-        b2 = (A * ((A + 1.0) + (A - 1.0) * cosw0 - 2.0 * sqrtf(A) * alpha)) / a0
+        b2 = (A * ((A + 1.0) + (A - 1.0) * cosw0 - root)) / a0
         a1 = (2.0 * ((A - 1.0) - (A + 1.0) * cosw0)) / a0
-        a2 = ((A + 1.0) - (A - 1.0) * cosw0 - 2.0 * sqrtf(A) * alpha) / a0
+        a2 = ((A + 1.0) - (A - 1.0) * cosw0 - root) / a0
+    }
+
+    /// w0 and alpha of the pass and notch filters, with the frequency and Q limits they share.
+    private static func passParameters(sampleRate: Float, freqHz: Float, Q: Float) -> (cosw0: Double, alpha: Double) {
+        let w0 = 2.0 * Double.pi * Double(max(20.0, min(freqHz, sampleRate * 0.49))) / Double(sampleRate)
+        return (cos(w0), sin(w0) / (2.0 * Double(max(0.1, Q))))
     }
 
     public mutating func setHighPass(sampleRate: Float, freqHz: Float = 80.0, Q: Float = 0.707) {
-        let w0 = 2.0 * Float.pi * max(20.0, min(freqHz, sampleRate * 0.49)) / sampleRate
-        let cosw0 = cosf(w0)
-        let alpha = sinf(w0) / (2.0 * max(0.1, Q))
-
+        let (cosw0, alpha) = Self.passParameters(sampleRate: sampleRate, freqHz: freqHz, Q: Q)
         let a0 = 1.0 + alpha
         b0 = ((1.0 + cosw0) / 2.0) / a0
         b1 = (-(1.0 + cosw0)) / a0
@@ -117,10 +122,7 @@ public struct BiquadFilter {
     }
 
     public mutating func setLowPass(sampleRate: Float, freqHz: Float = 12000.0, Q: Float = 0.707) {
-        let w0 = 2.0 * Float.pi * max(20.0, min(freqHz, sampleRate * 0.49)) / sampleRate
-        let cosw0 = cosf(w0)
-        let alpha = sinf(w0) / (2.0 * max(0.1, Q))
-
+        let (cosw0, alpha) = Self.passParameters(sampleRate: sampleRate, freqHz: freqHz, Q: Q)
         let a0 = 1.0 + alpha
         b0 = ((1.0 - cosw0) / 2.0) / a0
         b1 = (1.0 - cosw0) / a0
@@ -130,10 +132,7 @@ public struct BiquadFilter {
     }
 
     public mutating func setNotch(sampleRate: Float, freqHz: Float = 1000.0, Q: Float = 2.0) {
-        let w0 = 2.0 * Float.pi * max(20.0, min(freqHz, sampleRate * 0.49)) / sampleRate
-        let cosw0 = cosf(w0)
-        let alpha = sinf(w0) / (2.0 * max(0.1, Q))
-
+        let (cosw0, alpha) = Self.passParameters(sampleRate: sampleRate, freqHz: freqHz, Q: Q)
         let a0 = 1.0 + alpha
         b0 = 1.0 / a0
         b1 = (-2.0 * cosw0) / a0
@@ -161,11 +160,11 @@ public struct BiquadFilter {
 
     /// Calculate frequency response in dB at specified frequency for UI drawing
     public func frequencyResponseDB(freq: Float, sampleRate: Float) -> Float {
-        let w = 2.0 * Float.pi * freq / sampleRate
-        let cosw = cosf(w)
-        let sinw = sinf(w)
-        let cos2w = cosf(2.0 * w)
-        let sin2w = sinf(2.0 * w)
+        let w = 2.0 * Double.pi * Double(freq) / Double(sampleRate)
+        let cosw = cos(w)
+        let sinw = sin(w)
+        let cos2w = cos(2.0 * w)
+        let sin2w = sin(2.0 * w)
 
         let numReal = b0 + b1 * cosw + b2 * cos2w
         let numImag = -(b1 * sinw + b2 * sin2w)
@@ -176,21 +175,23 @@ public struct BiquadFilter {
         let numMagSq = numReal * numReal + numImag * numImag
         let denMagSq = denReal * denReal + denImag * denImag
 
-        if denMagSq < 1e-12 { return 0.0 }
+        // Float once left this at 1e-12, which a 20 Hz filter at 192 kHz reaches near DC.
+        if denMagSq < 1e-24 { return 0.0 }
         let magSq = numMagSq / denMagSq
-        let magDB = 10.0 * log10f(max(magSq, 1e-6))
-        return max(-36.0, min(36.0, magDB))
+        let magDB = 10.0 * log10(max(magSq, 1e-6))
+        return Float(max(-36.0, min(36.0, magDB)))
     }
 
     @inline(__always)
     public mutating func process(left: Float, right: Float) -> (Float, Float) {
-        let out_L = b0 * left + b1 * x1_L + b2 * x2_L - a1 * y1_L - a2 * y2_L
-        x2_L = x1_L; x1_L = left; y2_L = y1_L; y1_L = out_L
+        let inL = Double(left), inR = Double(right)
+        let out_L = b0 * inL + b1 * x1_L + b2 * x2_L - a1 * y1_L - a2 * y2_L
+        x2_L = x1_L; x1_L = inL; y2_L = y1_L; y1_L = out_L
 
-        let out_R = b0 * right + b1 * x1_R + b2 * x2_R - a1 * y1_R - a2 * y2_R
-        x2_R = x1_R; x1_R = right; y2_R = y1_R; y1_R = out_R
+        let out_R = b0 * inR + b1 * x1_R + b2 * x2_R - a1 * y1_R - a2 * y2_R
+        x2_R = x1_R; x1_R = inR; y2_R = y1_R; y1_R = out_R
 
-        return (out_L, out_R)
+        return (Float(out_L), Float(out_R))
     }
 }
 
