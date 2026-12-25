@@ -110,6 +110,7 @@ public final class ParametricEQ {
         var s1L = 0.0, s2L = 0.0, s1R = 0.0, s2R = 0.0
         var running = false
         var idle: Bool { target == .identity && current == .identity }
+        var isAtRest: Bool { rampLeft == 0 && s1L == 0 && s2L == 0 && s1R == 0 && s2R == 0 }
         mutating func clear() { s1L = 0; s2L = 0; s1R = 0; s2R = 0 }
     }
     /// Band parameters last applied, held by value: keeping the caller's config would
@@ -170,12 +171,15 @@ public final class ParametricEQ {
     }
 
     /// Runs one layer. `channels`: 0 both, 1 left only (mid), 2 right only (side).
-    private func run(_ layer: Int, channels: Int, _ buffer: UnsafeMutablePointer<Float>, _ frames: Int) {
+    private func run(_ layer: Int, channels: Int, _ buffer: UnsafeMutablePointer<Float>, _ frames: Int, silent: inout Bool) {
         for index in layer * Self.sectionsPerLayer..<(layer + 1) * Self.sectionsPerLayer {
             // A band that went neutral glides to unity before it is skipped; one that comes
             // back starts from clean state at unity.
             if states[index].idle { states[index].running = false; continue }
             if !states[index].running { states[index].clear(); states[index].running = true }
+            // Silence into a filter that has rung out stays silence.
+            if silent && states[index].isAtRest { continue }
+            silent = false
             Self.process(&states[index], channels: channels, buffer, frames)
         }
     }
@@ -211,15 +215,16 @@ public final class ParametricEQ {
 
     public func process(buffer: UnsafeMutablePointer<Float>, frames: Int) {
         guard frames > 0 else { return }
-        run(0, channels: 0, buffer, frames)
+        var silent = isDigitalSilence(buffer, count: frames * 2)
+        run(0, channels: 0, buffer, frames, silent: &silent)
         let mid = !isIdle(1), side = !isIdle(2)
         guard mid || side else { return }
         for i in 0..<frames {
             let left = buffer[i * 2], right = buffer[i * 2 + 1]
             buffer[i * 2] = (left + right) * 0.5; buffer[i * 2 + 1] = (left - right) * 0.5
         }
-        if mid { run(1, channels: 1, buffer, frames) }
-        if side { run(2, channels: 2, buffer, frames) }
+        if mid { run(1, channels: 1, buffer, frames, silent: &silent) }
+        if side { run(2, channels: 2, buffer, frames, silent: &silent) }
         for i in 0..<frames {
             let m = buffer[i * 2], s = buffer[i * 2 + 1]
             buffer[i * 2] = m + s; buffer[i * 2 + 1] = m - s

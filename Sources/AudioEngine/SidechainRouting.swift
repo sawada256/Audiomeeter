@@ -136,21 +136,19 @@ final class StereoSampleHistory {
     /// Drops history without touching memory; later delayed reads return silence.
     func invalidate() { valid = 0 }
     func write(_ buffer: UnsafePointer<Float>, frames: Int) {
-        for frame in 0..<frames {
-            samples[position * 2] = buffer[frame * 2]; samples[position * 2 + 1] = buffer[frame * 2 + 1]
-            position = (position + 1) % capacity
-        }
+        let first = min(frames, capacity - position)
+        (samples + position * 2).update(from: buffer, count: first * 2)
+        if first < frames { samples.update(from: buffer + first * 2, count: (frames - first) * 2) }
+        position = (position + frames) % capacity
         valid = min(capacity, valid + frames)
     }
     func read(into buffer: UnsafeMutablePointer<Float>, frames: Int, delay: Int) {
         let delay = min(StereoDelayLine.maximum, max(0, delay))
-        var read = (position + capacity - frames - delay) % capacity
-        for frame in 0..<frames {
-            // Frame age (from the newest written frame) must lie within valid history.
-            let age = frames + delay - frame
-            if age <= valid { buffer[frame * 2] = samples[read * 2]; buffer[frame * 2 + 1] = samples[read * 2 + 1] }
-            else { buffer[frame * 2] = 0; buffer[frame * 2 + 1] = 0 }
-            read = (read + 1) % capacity
-        }
+        // Frame age (from the newest written frame) must lie within valid history.
+        let missing = min(frames, max(0, frames + delay - valid)), count = frames - missing
+        buffer.update(repeating: 0, count: missing * 2)
+        let read = (position + capacity - delay - count) % capacity, first = min(count, capacity - read)
+        (buffer + missing * 2).update(from: samples + read * 2, count: first * 2)
+        if first < count { (buffer + (missing + first) * 2).update(from: samples, count: (count - first) * 2) }
     }
 }

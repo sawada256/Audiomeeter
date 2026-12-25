@@ -19,14 +19,15 @@ final class StereoDelayLine {
         let delay = max(0, min(Self.maximum, delay))
         // Pass-through. A later delay increase reads silence, not audio from an older pause.
         guard delay > 0 else { valid = 0; return }
+        var read = (position + capacity - delay) % capacity
         for frame in 0..<frames {
-            let read = (position + capacity - delay) % capacity
             let left = buffer[frame*2], right = buffer[frame*2+1]
             if valid >= delay {
                 buffer[frame*2] = samples[read*2]; buffer[frame*2+1] = samples[read*2+1]
             } else { buffer[frame*2] = 0; buffer[frame*2+1] = 0 }
             samples[position*2] = left; samples[position*2+1] = right
-            position = (position + 1) % capacity
+            position += 1; if position == capacity { position = 0 }
+            read += 1; if read == capacity { read = 0 }
             if valid < capacity { valid += 1 }
         }
     }

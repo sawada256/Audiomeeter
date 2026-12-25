@@ -440,7 +440,18 @@ public final class AudiomeeterEngine {
     private let stateLock = os_unfair_lock_t.allocate(capacity: 1)
 
     // Current cached settings (protected by lock or atomic copy)
-    private var stripSettings: [StripID: StripSettings] = [:]
+    private var stripSettings: [StripID: StripSettings] = [:] { didSet { stripReturns = Self.packedReturns(stripSettings) } }
+    /// The internal return bus each strip plays, 4 bits per strip (bus + 1, 0 for none).
+    /// Kept beside the settings: looking a device name up is too slow for every cycle.
+    private var stripReturns: UInt64 = 0
+    private var realtimeStripReturns: UInt64 = 0 // Render callback only.
+    private static func packedReturns(_ settings: [StripID: StripSettings]) -> UInt64 {
+        settings.reduce(0) { $0 | UInt64((DedicatedDevice.returnBus($1.value.deviceUID)?.rawValue).map { $0 + 1 } ?? 0) << UInt64(4 * $1.key.rawValue) }
+    }
+    @inline(__always) private func cycleReturnBus(_ strip: StripID) -> BusID? {
+        let code = Int(realtimeStripReturns >> UInt64(4 * strip.rawValue)) & 15
+        return code == 0 ? nil : BusID(rawValue: code - 1)
+    }
     private var busSettings: [BusID: BusSettings] = [:]
     // Last complete settings snapshot used when the UI/configuration thread owns
     // stateLock. These dictionaries are only touched by the master callback.
@@ -883,6 +894,11 @@ public final class AudiomeeterEngine {
         return stripMeters[strip] ?? MeterLevel()
     }
 
+    /// For the time in which nothing polls the meters.
+    func reclaimRetiredSettings() {
+        os_unfair_lock_lock(stateLock); drainRetiredSettingsLocked(); os_unfair_lock_unlock(stateLock)
+    }
+
     public func getBusMeter(bus: BusID) -> MeterLevel {
         os_unfair_lock_lock(stateLock)
         defer { os_unfair_lock_unlock(stateLock) }
@@ -896,11 +912,6 @@ public final class AudiomeeterEngine {
         let status = AudioDeviceCreateIOProcIDWithBlock(&proc, deviceID, nil) { [weak self] inNow, inInputData, inInputTime, outOutputData, outOutputTime in
             guard let self = self else { return }
             self.processMasterCycle(inputData: inInputData, outputData: outOutputData)
-    /// For the time in which nothing polls the meters.
-    func reclaimRetiredSettings() {
-        os_unfair_lock_lock(stateLock); drainRetiredSettingsLocked(); os_unfair_lock_unlock(stateLock)
-    }
-
         }
 
         guard status == noErr, let validProc = proc else {
@@ -967,6 +978,12 @@ public final class AudiomeeterEngine {
         }
     }
 
+    @inline(__always) private func measure(_ buffer: UnsafePointer<Float>, _ frames: Int, after previous: MeterLevel?) -> MeterLevel {
+        MeterCalculator.compute(buffer: buffer, frames: frames, previousPeakL: previous?.leftPeakDB ?? -100, previousPeakR: previous?.rightPeakDB ?? -100, sampleRate: Float(engineSampleRate))
+    }
+    // Render callback only.
+    private var wasMetering = true, metersUnpublished = false
+
     /// Mute gain last applied per graph node (render callback only).
     /// Negative until a node has rendered once: its first block takes the state as it is.
     private var muteGains = [Float](repeating: -1, count: MixerTopology.nodes)
@@ -980,12 +997,6 @@ public final class AudiomeeterEngine {
         if current == target {
             if muted { memset(buffer, 0, frames * 8) }
             return
-    @inline(__always) private func measure(_ buffer: UnsafePointer<Float>, _ frames: Int, after previous: MeterLevel?) -> MeterLevel {
-        MeterCalculator.compute(buffer: buffer, frames: frames, previousPeakL: previous?.leftPeakDB ?? -100, previousPeakR: previous?.rightPeakDB ?? -100, sampleRate: Float(engineSampleRate))
-    }
-    // Render callback only.
-    private var wasMetering = true, metersUnpublished = false
-
         }
         let step = (target - current) / Float(frames)
         for frame in 0..<frames {
@@ -1021,7 +1032,7 @@ public final class AudiomeeterEngine {
         // is in progress, use the previous complete snapshot for one cycle.
         if os_unfair_lock_trylock(stateLock) {
             if retiredStripSettings == nil && retiredBusSettings == nil {
-                retiredStripSettings = realtimeStripSettings; realtimeStripSettings = stripSettings
+                retiredStripSettings = realtimeStripSettings; realtimeStripSettings = stripSettings; realtimeStripReturns = stripReturns
                 retiredBusSettings = realtimeBusSettings; realtimeBusSettings = busSettings
             }
             os_unfair_lock_unlock(stateLock)
@@ -1032,6 +1043,7 @@ public final class AudiomeeterEngine {
         let flags = vm_counter_load(optionFlags)
         let latencyCompensation = flags & Option.latencyCompensation.rawValue != 0
         let outputAlignment = flags & Option.outputBusAlignment.rawValue != 0 && flags & Option.lowLatency.rawValue == 0
+        let metering = flags & Option.meteringOff.rawValue == 0
         let sidechainAlignment = flags & Option.sidechainAlignment.rawValue != 0
         let busOrder = vm_counter_load(packedBusOrder)
         let localStripSettings = realtimeStripSettings
@@ -1045,25 +1057,11 @@ public final class AudiomeeterEngine {
         // cycle: clearing on the previous cycle's answer would let the first
         // cycle after a route is enabled add on top of a stale block.
         if cycleHasPartSends {
-        let metering = flags & Option.meteringOff.rawValue == 0
             for node in 0..<MixerTopology.nodes where partReceivers & (1 << node) != 0 {
                 partSendBuffers[node].update(repeating: 0, count: clampedFrames * 2); partSendLatency[node] = 0
             }
         }
         for i in 0..<MixerTopology.nodes { nodeLatencies[i] = 0; realtimeCompensation[i] = 0 }
-        // Snapshot every raw input before processing, so sidechains never depend on strip order.
-        for strip in allStrips {
-            if let buffer = stripMixBuffers[strip], let tap = stripTaps[strip] {
-                if isHidden(strip.rawValue) {
-                    memset(buffer, 0, clampedFrames * 8)
-                } else if let bus = internalBus(localStripSettings[strip]?.deviceUID), let busTap = busTaps[bus] {
-                    buffer.update(from: busTap, count: clampedFrames * 2)
-                } else if directInputs[strip.rawValue] {
-                    let setting = localStripSettings[strip]
-                    let read = inputData.map { StereoAudioBufferIO.read($0, into: buffer, capacity: clampedFrames, channelOffset: setting?.channelOffset ?? 0, leftChannel: setting?.leftChannel, rightChannel: setting?.rightChannel) } ?? 0
-                    if read < clampedFrames { buffer.advanced(by: read * 2).update(repeating: 0, count: (clampedFrames - read) * 2) }
-                } else { inputRingBuffers[strip]?.readForPlayback(into: buffer, frameCount: clampedFrames) }
-                // One NaN or Inf from a driver would otherwise stay in every recursive
         if wasMetering && !metering {
             // The next look must not start with levels from the last one.
             for strip in allStrips { realtimeStripMeters[strip] = MeterLevel() }
@@ -1071,6 +1069,19 @@ public final class AudiomeeterEngine {
         }
         if metering || wasMetering { metersUnpublished = true }
         wasMetering = metering
+        // Snapshot every raw input before processing, so sidechains never depend on strip order.
+        for strip in allStrips {
+            if let buffer = stripMixBuffers[strip], let tap = stripTaps[strip] {
+                if isHidden(strip.rawValue) {
+                    memset(buffer, 0, clampedFrames * 8)
+                } else if let bus = cycleReturnBus(strip), let busTap = busTaps[bus] {
+                    buffer.update(from: busTap, count: clampedFrames * 2)
+                } else if directInputs[strip.rawValue] {
+                    let setting = localStripSettings[strip]
+                    let read = inputData.map { StereoAudioBufferIO.read($0, into: buffer, capacity: clampedFrames, channelOffset: setting?.channelOffset ?? 0, leftChannel: setting?.leftChannel, rightChannel: setting?.rightChannel) } ?? 0
+                    if read < clampedFrames { buffer.advanced(by: read * 2).update(repeating: 0, count: (clampedFrames - read) * 2) }
+                } else { inputRingBuffers[strip]?.readForPlayback(into: buffer, frameCount: clampedFrames) }
+                // One NaN or Inf from a driver would otherwise stay in every recursive
                 // filter after it (0 * NaN is NaN) and turn each bus the strip feeds
                 // into NaN, which the bus fader then silences for good. The sum is a
                 // cheap vectorised test; the scrub only runs on a bad block.
@@ -1091,7 +1102,7 @@ public final class AudiomeeterEngine {
                 // A strip with no input, no inserts and no incoming sends can only
                 // produce silence. Skip its PAD/EQ/dynamics on zeros (hidden strips,
                 // unplugged devices); it renders as silence with a silent meter.
-                if isHidden(node) || !stripSourceAssigned[node] && internalBus(localStripSettings[strip]?.deviceUID) == nil && chains.chains[node].isEmpty && !(cycleHasPartSends && partReceivers & (1 << node) != 0) {
+                if isHidden(node) || !stripSourceAssigned[node] && cycleReturnBus(strip) == nil && chains.chains[node].isEmpty && !(cycleHasPartSends && partReceivers & (1 << node) != 0) {
                     stripWasIdle[node] = true
                     for slot in chains.chains[node] { slot.insert.markIdle() }
                     memset(mixBuf, 0, clampedFrames * 8)
@@ -1130,11 +1141,11 @@ public final class AudiomeeterEngine {
                 let pan = min(1, max(-1, (strip.isVirtual || setting.padMode == .pan) ? (setting.pan ?? 0) : 0))
                 var smoothedPan = currentPans[strip] ?? 0
                 let panStep = (pan - smoothedPan) / Float(clampedFrames)
-                for frame in 0..<clampedFrames {
+                if pan != 0 || smoothedPan != 0 { for frame in 0..<clampedFrames {
                     smoothedPan += panStep
                     mixBuf[frame * 2] *= smoothedPan > 0 ? 1 - smoothedPan : 1
                     mixBuf[frame * 2 + 1] *= smoothedPan < 0 ? 1 + smoothedPan : 1
-                }
+                } }
                 currentPans[strip] = pan
                 nodeLatencies[node] = processInserts(chains, target: .strip(strip), position: .post, buffer: mixBuf, upstream: preLatency + (strip.isVirtual ? 0 : InputPadDSP.latencyFrames(mode: setting.padMode ?? .colorPan, smooth: setting.pitchSmooth ?? false, rate: Float(engineSampleRate))), frames: clampedFrames, alignSidechains: sidechainAlignment)
                 applyMute(effectivelyMuted, node: node, buffer: mixBuf, frames: clampedFrames)

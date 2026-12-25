@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 import VMNative
 
 /// Real-time sample rate converter with Adaptive Clock Drift Compensation (PI controller)
@@ -17,15 +18,16 @@ public final class AdaptiveResampler {
 
     // Band-limited interpolation: a Kaiser-windowed sinc, `taps` source frames wide,
     // tabulated at `phases` fractional offsets (plus one, so neighbouring rows can be
-    // interpolated linearly). `work` holds the kept history followed by the current
-    // source block, so the kernel needs no boundary handling in the normal case.
+    // interpolated linearly). `left` and `right` hold the kept history followed by the
+    // current source block, so the kernel needs no boundary handling in the normal case.
     static let maximumSourceFrames = 8192
     private static let phases = 256
     private static let maximumHistory = 192
     private var taps = 32
     private var historyFrames = 40
     private var table: UnsafeMutablePointer<Float>
-    private let work = UnsafeMutablePointer<Float>.allocate(capacity: (maximumHistory + maximumSourceFrames) * 2)
+    private let left = UnsafeMutablePointer<Float>.allocate(capacity: maximumHistory + maximumSourceFrames)
+    private let right = UnsafeMutablePointer<Float>.allocate(capacity: maximumHistory + maximumSourceFrames)
     /// Delay of the conversion itself, in source frames (half the kernel).
     public var latencySourceFrames: Int { taps / 2 }
     /// Current drift correction in parts per million (diagnostics; written by the IO thread).
@@ -37,12 +39,12 @@ public final class AdaptiveResampler {
         self.targetSampleRate = max(targetRate, 8000.0)
         self.nominalRatio = self.targetSampleRate / self.sourceSampleRate
         self.currentRatio = self.nominalRatio
-        work.initialize(repeating: 0, count: (Self.maximumHistory + Self.maximumSourceFrames) * 2)
+        for channel in [left, right] { channel.initialize(repeating: 0, count: Self.maximumHistory + Self.maximumSourceFrames) }
         table = UnsafeMutablePointer<Float>.allocate(capacity: 1)
         buildKernel()
     }
 
-    deinit { work.deallocate(); table.deallocate(); vm_counter_destroy(correctionBits) }
+    deinit { left.deallocate(); right.deallocate(); table.deallocate(); vm_counter_destroy(correctionBits) }
 
     /// Allocates the kernel table for the nominal ratio. Not for the IO thread.
     private func buildKernel() {
@@ -91,7 +93,7 @@ public final class AdaptiveResampler {
             outputFrameRemainder = 0.0
             inputFrameRemainder = 0.0
             sourcePosition = 0
-            work.update(repeating: 0, count: Self.maximumHistory * 2)
+            for channel in [left, right] { channel.update(repeating: 0, count: Self.maximumHistory) }
             buildKernel()
         }
     }
@@ -153,12 +155,20 @@ public final class AdaptiveResampler {
     ) -> Int {
         if sourceFrames <= 0 || targetFrames <= 0 { return 0 }
         let frames = min(sourceFrames, Self.maximumSourceFrames)
-        // work = kept history, then this block: work frame = source frame + historyFrames.
-        memcpy(work.advanced(by: historyFrames * 2), source, frames * 2 * MemoryLayout<Float>.size)
+        // Kept history, then this block: buffer frame = source frame + historyFrames.
+        for frame in 0..<frames { left[historyFrames + frame] = source[frame * 2]; right[historyFrames + frame] = source[frame * 2 + 1] }
         let available = historyFrames + frames
         let half = taps / 2, phases = Self.phases
         let step = 1.0 / currentRatio
         var position = sourcePosition
+        // Silence in, silence out: only the read position moves on, as it would otherwise.
+        var peaks: (Float, Float) = (0, 0)
+        vDSP_maxmgv(left, 1, &peaks.0, vDSP_Length(available)); vDSP_maxmgv(right, 1, &peaks.1, vDSP_Length(available))
+        if peaks.0 == 0 && peaks.1 == 0 {
+            memset(destination, 0, targetFrames * 2 * MemoryLayout<Float>.size)
+            sourcePosition = position + Double(targetFrames) * step - Double(frames)
+            return targetFrames
+        }
         for i in 0..<targetFrames {
             // The kernel is centred half its width behind the read position; that causal
             // delay supplies the look-ahead.
@@ -169,30 +179,31 @@ public final class AdaptiveResampler {
             let blend = Float(scaled - Double(phase))
             let first = Int(whole) - half + 1 + historyFrames
             let c0 = table.advanced(by: phase * taps), c1 = c0.advanced(by: taps)
-            var l0: Float = 0, r0: Float = 0, l1: Float = 0, r1: Float = 0
             if first >= 0 && first + taps <= available {
-                let x = work.advanced(by: first * 2)
-                for tap in 0..<taps {
-                    let left = x[tap * 2], right = x[tap * 2 + 1]
-                    l0 += left * c0[tap]; r0 += right * c0[tap]
-                    l1 += left * c1[tap]; r1 += right * c1[tap]
+                let l = UnsafeRawPointer(left + first), r = UnsafeRawPointer(right + first), k0 = UnsafeRawPointer(c0), k1 = UnsafeRawPointer(c1)
+                var sumL = SIMD4<Float>.zero, sumR = SIMD4<Float>.zero
+                for offset in stride(from: 0, to: taps * 4, by: 16) { // `taps` is a multiple of 4.
+                    let a = k0.loadUnaligned(fromByteOffset: offset, as: SIMD4<Float>.self), b = k1.loadUnaligned(fromByteOffset: offset, as: SIMD4<Float>.self)
+                    let kernel = a + (b - a) * blend
+                    sumL.addProduct(kernel, l.loadUnaligned(fromByteOffset: offset, as: SIMD4<Float>.self))
+                    sumR.addProduct(kernel, r.loadUnaligned(fromByteOffset: offset, as: SIMD4<Float>.self))
                 }
+                destination[i * 2] = sumL.sum(); destination[i * 2 + 1] = sumR.sum()
             } else {
                 // Only when a caller passes frame counts that do not follow
                 // outputFrameCount/inputFrameCount: hold the nearest frame.
+                var sumL: Float = 0, sumR: Float = 0
                 for tap in 0..<taps {
-                    let frame = max(0, min(available - 1, first + tap))
-                    let left = work[frame * 2], right = work[frame * 2 + 1]
-                    l0 += left * c0[tap]; r0 += right * c0[tap]
-                    l1 += left * c1[tap]; r1 += right * c1[tap]
+                    let frame = max(0, min(available - 1, first + tap)), kernel = c0[tap] + (c1[tap] - c0[tap]) * blend
+                    sumL += left[frame] * kernel; sumR += right[frame] * kernel
                 }
+                destination[i * 2] = sumL; destination[i * 2 + 1] = sumR
             }
-            destination[i * 2] = l0 + (l1 - l0) * blend
-            destination[i * 2 + 1] = r0 + (r1 - r0) * blend
             position += step
         }
         sourcePosition = position - Double(frames)
-        memmove(work, work.advanced(by: frames * 2), historyFrames * 2 * MemoryLayout<Float>.size)
+        memmove(left, left + frames, historyFrames * MemoryLayout<Float>.size)
+        memmove(right, right + frames, historyFrames * MemoryLayout<Float>.size)
         return targetFrames
     }
 }

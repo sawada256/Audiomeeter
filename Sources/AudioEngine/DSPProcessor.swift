@@ -1,6 +1,29 @@
 import Foundation
 import Accelerate
 
+/// Digital silence. Virtual devices deliver exact zeros while no app plays, so this is the
+/// normal state of most channels, and what a stage at rest makes of it is known beforehand.
+@inline(__always) func isDigitalSilence(_ samples: UnsafePointer<Float>, count: Int) -> Bool {
+    var peak: Float = 0
+    vDSP_maxmgv(samples, 1, &peak, vDSP_Length(count))
+    return peak == 0
+}
+/// Fader stage: the gain runs from `current` to `target` over the block. Between changes it is
+/// constant, which the CPU does several samples at a time.
+@inline(__always) private func applyGain(_ buffer: UnsafeMutablePointer<Float>, frames: Int, current: inout Float, target: Float, left: Float = 1, right: Float = 1) {
+    if current == target {
+        if target == 1 && left == 1 && right == 1 { return }
+        for i in 0..<frames { buffer[i * 2] = buffer[i * 2] * target * left; buffer[i * 2 + 1] = buffer[i * 2 + 1] * target * right }
+        return
+    }
+    let step = (target - current) / Float(max(frames, 1))
+    for i in 0..<frames {
+        current += step
+        buffer[i * 2] = buffer[i * 2] * current * left; buffer[i * 2 + 1] = buffer[i * 2 + 1] * current * right
+    }
+    current = target
+}
+
 /// Biquad Filter Coefficients and State for 3-band EQ
 ///
 /// Coefficients and state are Double. In Float, a filter far below the sample rate
@@ -34,11 +57,27 @@ public struct BiquadFilter {
     var targetIsIdentity: Bool { b0 == 1 && b1 == 0 && b2 == 0 && a1 == 0 && a2 == 0 }
     var isSettled: Bool { primed && c0 == b0 && c1 == b1 && c2 == b2 && d1 == a1 && d2 == a2 }
 
+    /// True if the block would come out as it went in: the band is flat, or silence meets a
+    /// filter that has rung out. Only the memory of the filter moves along.
+    mutating func passesThrough(_ buffer: UnsafePointer<Float>, frames: Int) -> Bool {
+        guard frames >= 2 else { return false }
+        if targetIsIdentity {
+            let last = frames - 1
+            x1_L = Double(buffer[last * 2]); x2_L = Double(buffer[last * 2 - 2]); y1_L = x1_L; y2_L = x2_L
+            x1_R = Double(buffer[last * 2 + 1]); x2_R = Double(buffer[last * 2 - 1]); y1_R = x1_R; y2_R = x2_R
+            return true
+        }
+        let left = abs(x1_L) + abs(x2_L) + abs(y1_L) + abs(y2_L), right = abs(x1_R) + abs(x2_R) + abs(y1_R) + abs(y2_R)
+        guard left + right < 1e-20, isDigitalSilence(buffer, count: frames * 2) else { return false }
+        clearState()
+        return true
+    }
     /// Block processing with per-sample linear coefficient interpolation after a change.
     public mutating func processBlock(_ buffer: UnsafeMutablePointer<Float>, frames: Int) {
         guard frames > 0 else { return }
         if !primed { c0 = b0; c1 = b1; c2 = b2; d1 = a1; d2 = a2; primed = true }
         let ramp = !isSettled
+        if !ramp && passesThrough(buffer, frames: frames) { return }
         let scale = 1 / Double(frames)
         let s0 = (b0 - c0) * scale, s1 = (b1 - c1) * scale, s2 = (b2 - c2) * scale, t1 = (a1 - d1) * scale, t2 = (a2 - d2) * scale
         for i in 0..<frames {
@@ -266,6 +305,11 @@ public final class DynamicsProcessor {
         let hasComp = compKnob > 0.05
         let hasGate = gateKnob > 0.05
         if !hasComp && !hasGate { return }
+        // Silence and an envelope 240 dB down: nothing left to follow.
+        if envelope < 1e-12 && (!hasGate || gateGain < 1e-6) && isDigitalSilence(buffer, count: frames * 2) {
+            envelope = 0; if hasGate { gateGain = 0 }
+            return
+        }
 
         // Compressor parameters based on knob 0-10
         let compThresholdDB = -10.0 - (compKnob * 2.5) // -10dB to -35dB
@@ -405,17 +449,7 @@ public final class StripDSP {
         let panL = cosf(max(0, pan) * Float.pi / 2.0)
         let panR = cosf(max(0, -pan) * Float.pi / 2.0)
 
-        // Gain smoothing (ramping over frame buffer to avoid clicks)
-        let gainStep = (targetGainLinear - currentGainLinear) / Float(max(frames, 1))
-
-        for i in 0..<frames {
-            currentGainLinear += gainStep
-            let l = buffer[i * 2] * currentGainLinear * panL
-            let r = buffer[i * 2 + 1] * currentGainLinear * panR
-            buffer[i * 2] = l
-            buffer[i * 2 + 1] = r
-        }
-        currentGainLinear = targetGainLinear
+        applyGain(buffer, frames: frames, current: &currentGainLinear, target: targetGainLinear, left: panL, right: panR)
     }
 }
 
@@ -478,34 +512,18 @@ public final class BusDSP {
             targetGainLinear = powf(10.0, gainDB / 20.0)
         }
 
-        let gainStep = (targetGainLinear - currentGainLinear) / Float(max(frames, 1))
-
-        for i in 0..<frames {
-            currentGainLinear += gainStep
-            var l = buffer[i * 2] * currentGainLinear
-            var r = buffer[i * 2 + 1] * currentGainLinear
-
-            // Bus Mode processing
-            switch mode {
-            case .normal:
-                break
-            case .mixdown:
-                let mono = (l + r) * 0.7071
-                l = mono
-                r = mono
-            case .mono:
-                let mono = (l + r) * 0.5
-                l = mono
-                r = mono
+        applyGain(buffer, frames: frames, current: &currentGainLinear, target: targetGainLinear)
+        if mode != .normal {
+            let level: Float = mode == .mixdown ? 0.7071 : 0.5
+            for i in 0..<frames {
+                let mono = (buffer[i * 2] + buffer[i * 2 + 1]) * level
+                buffer[i * 2] = mono; buffer[i * 2 + 1] = mono
             }
-
-            if !l.isFinite { l = 0 }
-            if !r.isFinite { r = 0 }
-
-            buffer[i * 2] = l
-            buffer[i * 2 + 1] = r
         }
-        currentGainLinear = targetGainLinear
+        // A broken plugin before the fader must not reach the device. The sum of a clean block is finite.
+        var sum: Float = 0
+        vDSP_sve(buffer, 1, &sum, vDSP_Length(frames * 2))
+        if !sum.isFinite { for i in 0..<(frames * 2) where !buffer[i].isFinite { buffer[i] = 0 } }
         if limiterEnabled { processLimiter(buffer: buffer, frames: frames, sampleRate: sampleRate) }
     }
 
@@ -515,6 +533,12 @@ public final class BusDSP {
         eq.process(buffer: buffer, frames: frames)
     }
 
+    /// Finite throughout and never above `threshold`: nothing for the limiter to do.
+    @inline(__always) private static func isBelow(_ threshold: Float, _ buffer: UnsafePointer<Float>, count: Int) -> Bool {
+        var sum: Float = 0, peak: Float = 0
+        vDSP_svemg(buffer, 1, &sum, vDSP_Length(count)); vDSP_maxmgv(buffer, 1, &peak, vDSP_Length(count))
+        return sum.isFinite && peak <= threshold
+    }
     /// Zero-lookahead soft knee, preserving the original transfer curve by default.
     public func processLimiter(buffer: UnsafeMutablePointer<Float>, frames: Int, sampleRate: Float,
                                enabled: Bool = true, thresholdDB: Float = -0.91515, ceilingDB: Float = 0, lookaheadMS: Double = 0) {
@@ -555,7 +579,7 @@ public final class BusDSP {
                 maximumRatio = max(maximumRatio,1/max(0.000001,gain))
                 lookaheadTime += 1
             }
-        } else { for i in 0..<(frames * 2) {
+        } else if !Self.isBelow(threshold, buffer, count: frames * 2) { for i in 0..<(frames * 2) {
             let input = buffer[i]
             guard input.isFinite else { buffer[i] = 0; continue }
             let magnitude = abs(input)

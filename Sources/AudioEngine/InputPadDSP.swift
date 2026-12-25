@@ -52,9 +52,13 @@ final class InputPadDSP {
         if mode == .pan { return }
         if mode == .colorPan || mode == .formant {
             let count = mode == .colorPan ? 2 : 6
+            // The first filters may pass the block on unchanged; the rest starts at the first that does not.
+            var first = 0
+            while first < count && filters[first].passesThrough(buffer, frames: frames) { first += 1 }
+            if first == count { return }
             for frame in 0..<frames {
                 var l = buffer[frame*2], r = buffer[frame*2+1]
-                for i in 0..<count { (l,r) = filters[i].process(left:l,right:r) }
+                for i in first..<count { (l,r) = filters[i].process(left:l,right:r) }
                 buffer[frame*2] = l; buffer[frame*2+1] = r
             }
             return
