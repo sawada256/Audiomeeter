@@ -57,7 +57,7 @@ struct MiniMixerView: View {
                             MiniGainSlider(value: gain(target), range: -60...12, neutral: 0, scrollStep: preferences.gainStep, reverseTrackpad: preferences.reverseTrackpadScroll ?? true, reverseMouse: preferences.reverseMouseScroll ?? true, label: L10n.text("{0} フェーダー", [String(describing: target.name)]), muted: muted).frame(height: 28)
                             Text(String(format: "%+.1f", gain(target).wrappedValue)).font(VMTheme.font(9.5, .medium, digits: true)).frame(width: 38)
                         }
-                        if options.meter { LevelMeter(meters: state.meterStore, target: target, style: .horizontal).frame(width: options.fader ? 58 : 222, height: 12).accessibilityLabel(L10n.text("{0} レベルメーター", [String(describing: target.name)])) }
+                        if options.meter { LevelMeter(meters: state.meterStore, source: .channel(target), style: .horizontal).frame(width: options.fader ? 58 : 222, height: 12).accessibilityLabel(L10n.text("{0} レベルメーター", [String(describing: target.name)])) }
                     }.frame(height: 28)
                 }
             }

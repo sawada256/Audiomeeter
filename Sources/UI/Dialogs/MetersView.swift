@@ -1,6 +1,17 @@
 import SwiftUI
 
-/// All meters of one bus, measured at its final output (after LIMIT, delay and Mute).
+/// Chooses where all meters of the app measure.
+struct MeterPointPicker: View {
+    @ObservedObject var appState: AppState
+    var width: CGFloat = 150
+    var body: some View {
+        VMPicker(L10n.text("測定位置"), selection: Binding(get: { appState.meterPoint }, set: appState.setMeterPoint),
+                 options: MeterPoint.ordered(appState.busProcessingOrder).map { ($0, $0.title) }, width: width)
+    }
+    static var note: String { L10n.text("すべてのチャンネルのメーター、VU、メーター画面に共通です。並びは出力バスの処理順です。フェーダーより前では、フェーダーやMuteに関係なく振れます。入力チャンネルでは「EQ後」にPADとCOMP／GATEを含み、「LIMIT後」は「フェーダー後」と同じです。録音元のメーターは常に録音される音を示します。") }
+}
+
+/// All meters of one bus, measured at the common measuring point.
 struct MetersView: View {
     @ObservedObject var appState: AppState
     let bus: BusID
@@ -21,6 +32,7 @@ struct MetersView: View {
 
     var body: some View {
         DialogFrame(title: L10n.text("メーター"), subtitle: "\(bus.name) · \(appState.outputDevice(bus)?.name ?? L10n.text("未使用"))", width: 1000, height: 730, accessory: {
+            field(L10n.text("測定位置")) { MeterPointPicker(appState: appState, width: 138) }.help(MeterPointPicker.note)
             VMSegmented(L10n.text("バス"), selection: Binding(get: { bus }, set: { DialogCenter.shared.replaceTop(with: .meters($0)) }), options: appState.visibleBuses.map { ($0, $0.name) }, height: 21, fontSize: 10.5)
                 .frame(width: CGFloat(appState.visibleBuses.count) * 34)
         }) {
@@ -45,6 +57,8 @@ struct MetersView: View {
         .onWindowVisibility { visible in
             if visible { feed.start(appState.busAnalyzer, bus: bus, configuration: configuration); if paused { feed.session?.setLoudnessPaused(true) } } else { feed.stop() }
         }
+        // Loudness and maxima of two places must not be mixed.
+        .onChange(of: appState.meterPoint) { feed.session?.resetLoudness(); feed.session?.resetPeaks() }
         .onChange(of: configuration) { _, next in feed.session?.update(next) }
     }
 

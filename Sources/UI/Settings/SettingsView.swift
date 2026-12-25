@@ -118,6 +118,7 @@ private struct AppearancePage: View {
             }
             SettingsSection(title: L10n.text("メーター"), note: L10n.text("VUメーターをクリックすると、ラウドネス・位相・ステレオ像などをまとめて見られます。0 VUの基準やPADもそこで設定します。")) {
                 SettingsToggle(L10n.text("出力バスにVUメーターを表示"), note: L10n.text("LIMITとフェーダーの間に表示します。隠している間は計算もしません。"), isOn: $showsVU)
+                SettingsRow(title: L10n.text("測定位置"), note: MeterPointPicker.note) { MeterPointPicker(appState: appState, width: 170) }
                 SettingsRow(title: L10n.text("メーター更新頻度"), note: L10n.text("低くするとCPU負荷が下がります。")) {
                     VMSegmented(L10n.text("メーター更新頻度"), selection: Binding(get: { Int(appState.meterRefreshRate) }, set: { appState.setMeterRefreshRate(Double($0)) }),
                                 options: [15, 30, 60].map { ($0, "\($0) fps") }).frame(width: 210)

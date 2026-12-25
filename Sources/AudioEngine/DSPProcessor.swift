@@ -401,7 +401,8 @@ public final class StripDSP {
         eq: EQ3Band,
         isVirtual: Bool,
         isKaraoke: Bool = false,
-        padMode: InputPadMode = .colorPan, padState: PadState = PadState(), pitchSmooth: Bool = false
+        padMode: InputPadMode = .colorPan, padState: PadState = PadState(), pitchSmooth: Bool = false,
+        beforeFader: UnsafeMutablePointer<Float>? = nil // Receives a copy for the meters.
     ) {
         if isMuted || gainDB <= -59.5 {
             targetGainLinear = 0.0
@@ -442,6 +443,7 @@ public final class StripDSP {
 
         if !isVirtual { padDSP.process(buffer: buffer, frames: frames, rate: sampleRate, mode: padMode,
                                       state: padMode == .colorPan ? colorPad : padState, smooth: pitchSmooth) }
+        beforeFader?.update(from: buffer, count: frames * 2)
         // Only the hardware color PAD uses its horizontal coordinate as balance.
         // Virtual strips pan with StripSettings.pan in the mixer; a legacy
         // colorPad.x there would otherwise be a hidden second balance stage.

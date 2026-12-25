@@ -1,6 +1,13 @@
 import AppKit
 import Combine
 
+/// What a meter shows.
+enum MeterSource: Equatable {
+    case channel(InsertTarget)
+    /// The recorder's source as it goes into the file, wherever the other meters measure.
+    case recorder
+}
+
 /// A meter on screen.
 @MainActor protocol MeterDisplay: AnyObject {
     func show(_ frame: MixerMeterStore.Frame)
@@ -16,10 +23,12 @@ import Combine
     struct Frame: Equatable {
         var strips: [StripID: MeterLevel] = [:]
         var buses: [BusID: MeterLevel] = [:]
-        func level(_ target: InsertTarget) -> MeterLevel {
-            switch target {
-            case .strip(let strip): return strips[strip] ?? MeterLevel()
-            case .bus(let bus): return buses[bus] ?? MeterLevel()
+        var recorder = MeterLevel()
+        func level(_ source: MeterSource) -> MeterLevel {
+            switch source {
+            case .channel(.strip(let strip)): return strips[strip] ?? MeterLevel()
+            case .channel(.bus(let bus)): return buses[bus] ?? MeterLevel()
+            case .recorder: return recorder
             }
         }
     }

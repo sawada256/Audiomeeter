@@ -449,6 +449,39 @@ public enum BusEQPosition: String, Codable, CaseIterable {
     }
 }
 
+/// Where in the signal path all meters measure. The stages follow the user's processing
+/// order, so "after EQ" is behind the EQ wherever that is.
+public enum MeterPoint: String, Codable, CaseIterable {
+    case output, input, preInserts, eq, fader, limiter, postInserts
+    /// The bus stage it measures behind; nil for the two ends of the path.
+    var stage: BusProcessingStage? { switch self {
+    case .output, .input: return nil
+    case .preInserts: return .preInserts
+    case .eq: return .eq
+    case .fader: return .fader
+    case .limiter: return .limiter
+    case .postInserts: return .postInserts
+    } }
+    /// In the order in which the signal passes them.
+    static func ordered(_ order: [BusProcessingStage]) -> [Self] {
+        [.input] + order.compactMap { stage in allCases.first { $0.stage == stage } } + [.output]
+    }
+    // For the atomic the render callback reads. The final output is 0.
+    var code: UInt64 { UInt64(Self.allCases.firstIndex(of: self)!) }
+    static func decode(_ code: UInt64) -> Self {
+        switch code { case 1: return .input; case 2: return .preInserts; case 3: return .eq; case 4: return .fader; case 5: return .limiter; case 6: return .postInserts; default: return .output }
+    }
+    public var title: String { switch self {
+    case .input: return L10n.text("入力（処理前）")
+    case .preInserts: return L10n.text("PRE INSERT後")
+    case .eq: return L10n.text("EQ後")
+    case .fader: return L10n.text("フェーダー後")
+    case .limiter: return L10n.text("LIMIT後")
+    case .postInserts: return L10n.text("POST INSERT後")
+    case .output: return L10n.text("最終出力")
+    } }
+}
+
 public enum BusProcessingStage: String, Codable, CaseIterable, Identifiable {
     case preInserts, eq, fader, limiter, postInserts
     public var id: String { rawValue }

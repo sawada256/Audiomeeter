@@ -111,6 +111,9 @@ public final class AppState: ObservableObject {
     @Published public var appTrimSupported: [StripID: Bool] = [:]
     @Published public var appTrimErrors: [StripID: String] = [:]
     @Published public var meterRefreshRate: Double = 30
+    /// Where all meters measure. Display only.
+    @Published private(set) var meterPoint = MeterPoint.output
+    func setMeterPoint(_ point: MeterPoint) { meterPoint = point; engine.meterPoint = point; saveSettings() }
     @Published public var preferredBuffer: UInt32?
     @Published public var preferredRate: Double?
     @Published var lowLatencyEnabled = false
@@ -866,7 +869,8 @@ public final class AppState: ObservableObject {
                     // An unchanged frame (silence) is dropped by the store.
                     self.meterStore.frame = MixerMeterStore.Frame(
                         strips: Dictionary(uniqueKeysWithValues: StripID.allCases.map { ($0, self.engine.getStripMeter(strip: $0)) }),
-                        buses: Dictionary(uniqueKeysWithValues: BusID.allCases.map { ($0, self.engine.getBusMeter(bus: $0)) }))
+                        buses: Dictionary(uniqueKeysWithValues: BusID.allCases.map { ($0, self.engine.getBusMeter(bus: $0)) }),
+                        recorder: self.engine.getRecorderMeter())
                 } else { self.engine.reclaimRetiredSettings() }
                 // Update tape recorder/player time
                 self.recorderPlayer.updatePlaybackTime()
@@ -926,6 +930,7 @@ public final class AppState: ObservableObject {
         var buffer: UInt32?
         var rate: Double?
         var meterRate: Double?
+        var meterPoint: MeterPoint?
         var appTrims: [String: Float]?
         var latencyCompensation: Bool?
         var outputBusAlignment: Bool?
@@ -984,7 +989,7 @@ public final class AppState: ObservableObject {
         savedConfig.desktopControls = desktopControls; savedConfig.insertChainEnabled = insertChainEnabled
         savedConfig.midiMappings = midiMappings; savedConfig.midiEnabled = midiEnabled
         savedConfig.defaultBypassMode = defaultBypassMode; savedConfig.chainBypassMode = chainBypassMode; savedConfig.automaticPluginRestart = automaticPluginRestart
-        savedConfig.pluginsRestInSilence = pluginsRestInSilence
+        savedConfig.pluginsRestInSilence = pluginsRestInSilence; savedConfig.meterPoint = meterPoint
         savedConfig.hardwareInputCount = hardwareInputCount; savedConfig.physicalBusCount = physicalBusCount
         savedConfig.virtualChannelCount = virtualChannelCount
         savedConfig.lowLatency = lowLatencyEnabled; savedConfig.lowLatencyFrames = lowLatencyFrames
@@ -1032,6 +1037,7 @@ public final class AppState: ObservableObject {
         lowLatencyDirectPlugins = config.lowLatencyDirectPlugins ?? false
         if !isUIPreview { configureLowLatency() }
         meterRefreshRate = [15.0, 30.0, 60.0].contains(config.meterRate ?? 30) ? (config.meterRate ?? 30) : 30
+        meterPoint = config.meterPoint ?? .output; engine.meterPoint = meterPoint
         savedAppTrims = config.appTrims ?? [:]
         for (key, slots) in config.inserts ?? [:] {
             if let target = InsertTarget.from(key) { insertConfigs[target] = slots }

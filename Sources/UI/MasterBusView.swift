@@ -53,7 +53,7 @@ struct BusStripView: View {
                 }
             }
             if layout.vuRow {
-                StripVUMeter(analyzer: appState.busAnalyzer, bus: busID, configuration: meters.vu(busID), framesPerSecond: Int(appState.meterRefreshRate),
+                StripVUMeter(analyzer: appState.busAnalyzer, bus: busID, configuration: meters.vu(busID), framesPerSecond: Int(appState.meterRefreshRate), point: appState.meterPoint,
                              open: { DialogCenter.shared.show(.meters(busID)) })
                     .frame(height: MixerLayout.vuHeight).padding(.top, 1)
             }

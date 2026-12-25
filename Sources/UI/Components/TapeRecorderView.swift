@@ -65,7 +65,7 @@ struct TapeRecorderView: View {
                 recorder.stopPlayback()
             }
             key("repeat", L10n.text("繰り返し"), active: recorder.isLooping, colour: VMTheme.on) { recorder.isLooping.toggle() }
-            LevelMeter(meters: appState.meterStore, target: recorder.recordingSource.target, style: .horizontal).frame(width: 92, height: 12).padding(.leading, 8)
+            LevelMeter(meters: appState.meterStore, source: .recorder, style: .horizontal).frame(width: 92, height: 12).padding(.leading, 8)
                 .accessibilityLabel(L10n.text("録音ソース {0} レベルメーター", [recorder.recordingSource.displayName]))
                 .help(L10n.text("選択中の録音ソースの入力レベル。録音前にも確認できます"))
         }

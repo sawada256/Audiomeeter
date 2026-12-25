@@ -236,6 +236,7 @@ import AppKit
         var frame = state.meterStore.frame
         for (index, strip) in StripID.allCases.enumerated() { frame.strips[strip] = level([-18, -32, -60, -9, -24, -40, -14, -20][index % 8]) }
         for (index, bus) in BusID.allCases.enumerated() { frame.buses[bus] = level([-8, -20, -60, -15, -28, -12, -33, -18][index % 8]) }
+        frame.recorder = frame.level(.channel(state.recorderPlayer.recordingSource.target))
         state.meterStore.frame = frame
     }
     private static func write(_ window: NSWindow, to path: String) {

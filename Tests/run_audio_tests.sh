@@ -19,7 +19,7 @@ ENGINE=("${DSP[@]}" "${ANALYSIS[@]}" $E/Resampler.swift $E/AudioBufferIO.swift $
 HAL=(-Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -framework Accelerate)
 
 TESTS=(localization desktop-controls media-capture pad-spectrum parametric-eq dsp-review bus-analysis music playback drift resampler-quality driver-trim hal-trim driver-duplex driver-on-demand virtual-device-publisher
-       mixer-latency bus-processing bus-routing sidechain-routing part-routing engine-review rest-paths midi-mapping macro-script hal-duplex)
+       mixer-latency bus-processing bus-routing sidechain-routing part-routing engine-review rest-paths meter-points midi-mapping macro-script hal-duplex)
 TIMED=(regression recorder-lifecycle plugin-worker synchronous-inserts plugin-load worker-bridge plugin-worker-lifecycle realtime-safety low-latency-hal installed-plugin-soak)
 
 engine_test() { swiftc "${L10N[@]}" -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE[@]}" "Tests/$2" -o "$OUT/$1"; }
@@ -69,6 +69,7 @@ run_test() {
     sidechain-routing) engine_test "$1" SidechainRoutingTests.swift; "$bin" ;;
     part-routing) engine_test "$1" PartRoutingTests.swift; "$bin" ;;
     engine-review) engine_test "$1" EngineReviewTests.swift; "$bin" ;;
+    meter-points) engine_test "$1" MeterPointTests.swift; "$bin" ;;
     rest-paths) # Optimised: compares minutes of audio from two engines.
         swiftc -O "${L10N[@]}" -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE[@]}" Tests/RestPathTests.swift -o "$bin"; "$bin" ;;
     realtime-safety) engine_test "$1" RealtimeSafetyTests.swift; "$bin" ;;

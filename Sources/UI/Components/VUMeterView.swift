@@ -5,10 +5,10 @@ import QuartzCore
 /// Stereo bar meter with peak hold, beside a fader (vertical) or in a row (horizontal).
 struct LevelMeter: NSViewRepresentable {
     let meters: MixerMeterStore
-    let target: InsertTarget
+    let source: MeterSource
     var style = LevelMeterView.Style.vertical
     func makeNSView(context: Context) -> LevelMeterView { LevelMeterView() }
-    func updateNSView(_ view: LevelMeterView, context: Context) { view.configure(meters, target, style, VMTheme.skin) }
+    func updateNSView(_ view: LevelMeterView, context: Context) { view.configure(meters, source, style, VMTheme.skin) }
     static func dismantleNSView(_ view: LevelMeterView, coordinator: ()) { view.end() }
 }
 
@@ -24,7 +24,7 @@ final class LevelMeterView: NSView, MeterDisplay {
     private struct Drawn: Equatable { var bars = SIMD2<Int32>(-1, -1), peaks = SIMD2<Int32>(-1, -1), hot = SIMD2<Int32>(0, 0) }
 
     private let covers = [CALayer(), CALayer()], peaks = [CALayer(), CALayer()]
-    private var store: MixerMeterStore?, target = InsertTarget.bus(.A1), style = Style.vertical, skin = AppSkin.console
+    private var store: MixerMeterStore?, source = MeterSource.recorder, style = Style.vertical, skin = AppSkin.console
     private var drawn = Drawn()
     private var observer: NSObjectProtocol?
 
@@ -37,15 +37,15 @@ final class LevelMeterView: NSView, MeterDisplay {
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func accessibilityValue() -> Any? {
-        guard let level = store?.frame.level(target) else { return nil }
+        guard let level = store?.frame.level(source) else { return nil }
         let loudest = max(level.leftRMSDB, level.rightRMSDB)
         return loudest > -60 ? String(format: "%.0f dB", loudest) : "−∞ dB"
     }
 
-    func configure(_ store: MixerMeterStore, _ target: InsertTarget, _ style: Style, _ skin: AppSkin) {
+    func configure(_ store: MixerMeterStore, _ source: MeterSource, _ style: Style, _ skin: AppSkin) {
         if self.store !== store { self.store?.setWatching(self, false); self.store = store; refreshWatching() }
         if self.style != style || self.skin != skin { self.style = style; self.skin = skin; needsLayout = true }
-        if self.target != target { self.target = target; show(store.frame) }
+        if self.source != source { self.source = source; show(store.frame) }
         // The bar beside a fader repeats what the channel already says; the others stand alone.
         setAccessibilityElement(style == .horizontal)
     }
@@ -98,7 +98,7 @@ final class LevelMeterView: NSView, MeterDisplay {
     }
     func show(_ frame: MixerMeterStore.Frame) {
         guard bounds.width > 6, bounds.height > 4 else { return }
-        let level = frame.level(target), scale = scale
+        let level = frame.level(source), scale = scale
         func pixels(_ db: Float, _ floor: Float) -> Int32 { position(db, from: floor).map { Int32(($0 * scale).rounded()) } ?? 0 }
         let peakFloor: Float = style == .vertical ? -59 : -60, limit: Float = style == .vertical ? -0.5 : .infinity
         let next = Drawn(bars: SIMD2(pixels(level.leftRMSDB, -60), pixels(level.rightRMSDB, -60)),

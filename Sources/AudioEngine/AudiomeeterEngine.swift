@@ -84,7 +84,7 @@ public final class AudiomeeterEngine {
     public weak var recorderPlayer: AudioRecorderPlayer?
 
     let spectrumCapture = SpectrumCapture()
-    /// Final output of each bus for the meters (VU, loudness, stereo image). Costs one
+    /// Each bus at the measuring point for the meters (VU, loudness, stereo image). Costs one
     /// atomic load per bus while nothing looks at it.
     let busAnalysisTap = BusAnalysisTap()
 
@@ -98,6 +98,9 @@ public final class AudiomeeterEngine {
     }
     /// Whether anybody looks at the strip and bus levels. While off they are not measured and read as silence.
     var isMetering: Bool { get { !option(.meteringOff) } set { setOption(.meteringOff, !newValue) } }
+    /// Where strip meters, bus meters and the analysis of a bus measure. The recorder's own meter always shows what is recorded.
+    var meterPoint: MeterPoint { get { MeterPoint.decode(vm_counter_load(meterPointCode)) } set { vm_counter_store(meterPointCode, newValue.code) } }
+    private let meterPointCode = vm_counter_create()!
     var latencyCompensationEnabled: Bool { get { option(.latencyCompensation) } set { setOption(.latencyCompensation, newValue) } }
     var outputBusAlignmentEnabled: Bool { get { option(.outputBusAlignment) } set { setOption(.outputBusAlignment, newValue) } }
     var sidechainAlignmentEnabled: Bool { get { option(.sidechainAlignment) } set { setOption(.sidechainAlignment, newValue) } }
@@ -905,6 +908,12 @@ public final class AudiomeeterEngine {
         return busMeters[bus] ?? MeterLevel()
     }
 
+    /// The recorder's source as it is recorded, whatever the measuring point.
+    func getRecorderMeter() -> MeterLevel {
+        os_unfair_lock_lock(stateLock); defer { os_unfair_lock_unlock(stateLock) }
+        return recorderMeter
+    }
+
     // MARK: - Master Audio Callback & Processing
 
     private func startMasterIO(deviceID: AudioObjectID) {
@@ -981,8 +990,15 @@ public final class AudiomeeterEngine {
     @inline(__always) private func measure(_ buffer: UnsafePointer<Float>, _ frames: Int, after previous: MeterLevel?) -> MeterLevel {
         MeterCalculator.compute(buffer: buffer, frames: frames, previousPeakL: previous?.leftPeakDB ?? -100, previousPeakR: previous?.rightPeakDB ?? -100, sampleRate: Float(engineSampleRate))
     }
+    /// The bus as it is at the measuring point.
+    @inline(__always) private func meterBus(_ bus: BusID, _ buffer: UnsafePointer<Float>, frames: Int, metering: Bool) {
+        if metering { realtimeBusMeters[bus] = measure(buffer, frames, after: realtimeBusMeters[bus]) }
+        busAnalysisTap.write(bus: bus, buffer, frames: frames)
+    }
     // Render callback only.
     private var wasMetering = true, metersUnpublished = false
+    private var realtimeRecorderMeter = MeterLevel()
+    private var recorderMeter = MeterLevel() // Guarded by stateLock.
 
     /// Mute gain last applied per graph node (render callback only).
     /// Negative until a node has rendered once: its first block takes the state as it is.
@@ -1044,6 +1060,7 @@ public final class AudiomeeterEngine {
         let latencyCompensation = flags & Option.latencyCompensation.rawValue != 0
         let outputAlignment = flags & Option.outputBusAlignment.rawValue != 0 && flags & Option.lowLatency.rawValue == 0
         let metering = flags & Option.meteringOff.rawValue == 0
+        let meterPoint = MeterPoint.decode(vm_counter_load(meterPointCode))
         let sidechainAlignment = flags & Option.sidechainAlignment.rawValue != 0
         let busOrder = vm_counter_load(packedBusOrder)
         let localStripSettings = realtimeStripSettings
@@ -1066,6 +1083,7 @@ public final class AudiomeeterEngine {
             // The next look must not start with levels from the last one.
             for strip in allStrips { realtimeStripMeters[strip] = MeterLevel() }
             for bus in allBuses { realtimeBusMeters[bus] = MeterLevel() }
+            realtimeRecorderMeter = MeterLevel()
         }
         if metering || wasMetering { metersUnpublished = true }
         wasMetering = metering
@@ -1121,7 +1139,12 @@ public final class AudiomeeterEngine {
                     vDSP_vadd(mixBuf, 1, partSendBuffers[node], 1, mixBuf, 1, vDSP_Length(clampedFrames * 2))
                     sendLatency = partSendLatency[node]
                 }
+                @inline(__always) func meterStrip(_ buffer: UnsafePointer<Float>) {
+                    if metering { realtimeStripMeters[strip] = measure(buffer, clampedFrames, after: realtimeStripMeters[strip]) }
+                }
+                if meterPoint == .input { meterStrip(mixBuf) }
                 let preLatency = processInserts(chains, target: .strip(strip), position: .pre, buffer: mixBuf, upstream: sendLatency, frames: clampedFrames, alignSidechains: sidechainAlignment)
+                if meterPoint == .preInserts { meterStrip(mixBuf) }
                 dsp.process(
                     buffer: mixBuf,
                     frames: clampedFrames,
@@ -1135,8 +1158,10 @@ public final class AudiomeeterEngine {
                     isKaraoke: setting.isKaraoke,
                     padMode: setting.padMode ?? .colorPan,
                     padState: setting.padMode == .pitch ? (setting.padPitch ?? PadState()) : setting.padMode == .formant ? (setting.padFormant ?? PadState()) : (setting.padModulation ?? PadState()),
-                    pitchSmooth: setting.pitchSmooth ?? false
+                    pitchSmooth: setting.pitchSmooth ?? false,
+                    beforeFader: metering && meterPoint == .eq ? routeScratch : nil
                 )
+                if meterPoint == .eq { meterStrip(routeScratch) }
 
                 let pan = min(1, max(-1, (strip.isVirtual || setting.padMode == .pan) ? (setting.pan ?? 0) : 0))
                 var smoothedPan = currentPans[strip] ?? 0
@@ -1147,13 +1172,15 @@ public final class AudiomeeterEngine {
                     mixBuf[frame * 2 + 1] *= smoothedPan < 0 ? 1 + smoothedPan : 1
                 } }
                 currentPans[strip] = pan
+                if meterPoint == .fader || meterPoint == .limiter { meterStrip(mixBuf) } // A strip has no limiter.
                 nodeLatencies[node] = processInserts(chains, target: .strip(strip), position: .post, buffer: mixBuf, upstream: preLatency + (strip.isVirtual ? 0 : InputPadDSP.latencyFrames(mode: setting.padMode ?? .colorPan, smooth: setting.pitchSmooth ?? false, rate: Float(engineSampleRate))), frames: clampedFrames, alignSidechains: sidechainAlignment)
+                if meterPoint == .postInserts { meterStrip(mixBuf) }
                 applyMute(effectivelyMuted, node: node, buffer: mixBuf, frames: clampedFrames)
                 // Unrouted (e.g. hidden) strips skip the history so its memory is never committed.
                 let routed = cycleStripRoutes[node] | (mixedStripRoutes[node] ?? 0) != 0
                 if stripNeedsHistory[node] || (routed && (latencyCompensation || sidechainAlignment)) { stripHistories[strip]?.write(mixBuf, frames: clampedFrames) }
                 else { stripHistories[strip]?.invalidate() }
-                if metering { realtimeStripMeters[strip] = measure(mixBuf, clampedFrames, after: realtimeStripMeters[strip]) }
+                if meterPoint == .output { meterStrip(mixBuf) }
             } else {
                 let bus = BusID(rawValue: node - MixerTopology.strips)!
                 guard let bBuf = busMixBuffers[bus], let dsp = busDSPs[bus] else { continue }
@@ -1216,9 +1243,12 @@ public final class AudiomeeterEngine {
                 vDSP_vadd(bBuf, 1, routeScratch, 1, bBuf, 1, vDSP_Length(clampedFrames * 2))
 
                 var processedLatency = incomingLatency
+                if meterPoint == .input { meterBus(bus, bBuf, frames: clampedFrames, metering: metering) }
                 for index in 0..<5 {
-                    processStage(BusProcessingStage.unpacked(busOrder, at: index), bus: bus, buffer: bBuf, dsp: dsp, setting: setting, chains: chains,
+                    let stage = BusProcessingStage.unpacked(busOrder, at: index)
+                    processStage(stage, bus: bus, buffer: bBuf, dsp: dsp, setting: setting, chains: chains,
                                  latency: &processedLatency, frames: clampedFrames, alignSidechains: sidechainAlignment)
+                    if meterPoint.stage == stage { meterBus(bus, bBuf, frames: clampedFrames, metering: metering) }
                 }
                 let manualDelay = Int(min(500, max(0, setting.delayMilliseconds ?? 0)) * engineSampleRate / 1000)
                 busManualLatencies[bus.rawValue] = manualDelay
@@ -1246,12 +1276,8 @@ public final class AudiomeeterEngine {
             let delay = outputAlignment ? maximumOutputLatency - (nodeLatencies[MixerTopology.node(bus)] - busManualLatencies[bus.rawValue]) : 0
             realtimeCompensation[MixerTopology.node(bus)] = delay
             busOutputDelays[bus]?.process(bBuf, frames: clampedFrames, delay: delay)
-            if metering {
-                var level = measure(bBuf, clampedFrames, after: realtimeBusMeters[bus])
-                level.limiterReductionDB = setting.isMuted ? 0 : (busDSPs[bus]?.limiterReductionDB ?? 0)
-                realtimeBusMeters[bus] = level
-            }
-            busAnalysisTap.write(bus: bus, bBuf, frames: clampedFrames)
+            if meterPoint == .output { meterBus(bus, bBuf, frames: clampedFrames, metering: metering) }
+            if metering { realtimeBusMeters[bus]?.limiterReductionDB = setting.isMuted ? 0 : (busDSPs[bus]?.limiterReductionDB ?? 0) }
 
             if dawOutputs[bus] != nil { dawRings[bus]?.write(from: bBuf, frameCount: clampedFrames, at: HostClock.now) }
             // Route Bus samples to destination
@@ -1288,6 +1314,18 @@ public final class AudiomeeterEngine {
             }
         }
 
+        if metering, let target = recorderPlayer?.realtimeRecordingSource.target {
+            // What the file gets, wherever the other meters measure.
+            switch target {
+            case .bus(let bus):
+                if meterPoint == .output { realtimeRecorderMeter = realtimeBusMeters[bus] ?? MeterLevel() }
+                else if let source = busMixBuffers[bus] { realtimeRecorderMeter = measure(source, clampedFrames, after: realtimeRecorderMeter) }
+            case .strip(let strip):
+                if meterPoint == .output { realtimeRecorderMeter = realtimeStripMeters[strip] ?? MeterLevel() }
+                else if let source = stripMixBuffers[strip] { realtimeRecorderMeter = measure(source, clampedFrames, after: realtimeRecorderMeter) }
+            }
+        }
+
         // Meter publication is best-effort; dropping one visual frame is always
         // preferable to missing an audio deadline.
         if os_unfair_lock_trylock(stateLock) {
@@ -1296,6 +1334,7 @@ public final class AudiomeeterEngine {
                 metersUnpublished = false
                 for strip in allStrips { stripMeters[strip] = realtimeStripMeters[strip] }
                 for bus in allBuses { busMeters[bus] = realtimeBusMeters[bus] }
+                recorderMeter = realtimeRecorderMeter
             }
             os_unfair_lock_unlock(stateLock)
         }

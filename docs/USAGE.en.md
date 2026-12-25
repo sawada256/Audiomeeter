@@ -42,7 +42,7 @@ The destination bus receives a part in the **same block** as the insert that pro
 
 An input strip (for example AUX) can also be a destination. The part joins that strip's input and goes through its EQ, inserts and A1–B2 routing, so you can, for example, send only the vocals to AUX, process them with AUX's inserts and output them on B1. Combinations that would form a loop (such as two inserts sending to each other's strips) cannot be selected.
 
-There are two bypass kinds. **Soft** (gray) uses the plugin's own VST3 bypass (or latency-matched dry audio) and keeps delay compensation unchanged. **Full** (black) removes the plugin from the path and its latency from compensation. Choose the click behavior under Settings → Plugins; Option-click uses the other kind. The rack also sets MIDI input to the plugin (off, all channels or one channel) and MIDI assignment of parameters. Crashed or overloaded plugins restart automatically by default (not after three failures in a row). Closing an editor leaves processing active. Crashes/timeouts fall back to bypass; isolation is not a security sandbox or a guarantee against excessive CPU use.
+There are two bypass kinds. **Soft** (gray) uses the plugin's own VST3 bypass (or latency-matched dry audio) and keeps delay compensation unchanged. **Full** (black) removes the plugin from the path and its latency from compensation. Choose the click behavior under Settings → Plugins; Option-click uses the other kind. The rack also sets MIDI input to the plugin (off, all channels or one channel) and MIDI assignment of parameters. Crashed or overloaded plugins restart automatically by default (not after three failures in a row). Closing an editor leaves processing active. A plugin whose input and output have been silent for 10 seconds rests: it processes only about once a second until sound, MIDI, a parameter change or opening its editor wakes it at once. Plugins that report an endless tail or make noise of their own never rest. Turn this off under Settings → Plugins; the diagnostics mark resting plugins. Crashes/timeouts fall back to bypass; isolation is not a security sandbox or a guarantee against excessive CPU use.
 
 Sidechains can be unassigned (silence), an input or an output bus. Acyclic routes use the same block; cyclic routes use the preceding block. Block duration is `1000 × frames / sampleRate` ms (about 5.33 ms at 48 kHz/256 frames). Optional main/sidechain alignment delays the main signal to reduce their time difference. Plugin lookahead is additional latency.
 
@@ -105,6 +105,10 @@ Use Settings → MIDI to assign knobs, faders, buttons and pads to mixer control
 ## Meters and music analysis
 
 An analog VU meter sits between LIMIT and the fader of each output bus. Hide it under Settings → Appearance; nothing is computed while it is hidden. Click it to open the meter page, where the buttons at the top select the bus.
+
+Choose where the meters **measure** at the top of the meter page or under Settings → Appearance. The choice applies to the meters of all channels, the VU meters and the meter page: input (unprocessed), after PRE inserts, after EQ, after fader, after LIMIT, after POST inserts, or final output (default), listed in the processing order of the output buses. Before the fader, meters move whatever the fader and Mute do. For input channels, After EQ includes the PAD and COMP/GATE; they have no limiter, so After LIMIT equals After fader. The red LIMIT display and the recorder's source meter do not depend on this choice.
+
+Meters are computed only while they can be seen. They stop when the window is closed, minimised or covered by others.
 
 - **VU**: choose the 0 VU reference, the pad and the needle ballistics.
 - **Loudness**: momentary, short-term and integrated LUFS, range (LRA), true peak and the distance to a chosen target.

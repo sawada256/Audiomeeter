@@ -214,11 +214,12 @@ struct StripVUMeter: NSViewRepresentable {
     let bus: BusID
     let configuration: VUConfiguration
     let framesPerSecond: Int
+    let point: MeterPoint
     let open: () -> Void
     func makeNSView(context: Context) -> StripDial { StripDial() }
     func updateNSView(_ view: StripDial, context: Context) {
         view.clicked = open
-        view.setAccessibilityLabel(L10n.text("{0} のメーターを開く", [bus.name])); view.toolTip = L10n.text("VU（左右の大きい方）。クリックでメーター画面を開く")
+        view.setAccessibilityLabel(L10n.text("{0} のメーターを開く", [bus.name])); view.toolTip = L10n.text("VU（左右の大きい方）。クリックでメーター画面を開く") + "\n" + L10n.text("測定位置") + ": " + point.title
         view.configure(analyzer, bus, BusAnalysisConfiguration(modules: .vu, framesPerSecond: framesPerSecond, vu: configuration))
     }
     static func dismantleNSView(_ view: StripDial, coordinator: ()) { view.end() }
