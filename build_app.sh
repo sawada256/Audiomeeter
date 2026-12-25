@@ -74,6 +74,8 @@ done
 
 if [ "${VM_RELEASE_BUILD:-0}" = 1 ]; then
     plutil -insert AudiomeeterReleaseBuild -bool true "$CONTENTS_DIR/Info.plist"
+    # The debug map names every source file by its full path on this Mac, home folder included.
+    strip -S "$MACOS_DIR/Audiomeeter" "$WORKER_APP/Contents/MacOS/AMPluginWorker"
 fi
 
 # A certificate-backed identity keeps the designated requirement stable across

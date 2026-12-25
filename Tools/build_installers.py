@@ -37,7 +37,11 @@ def build(skip_build=False, signed=False):
         raise SystemExit('Refusing to package an unmarked build. Build with VM_RELEASE_BUILD=1.')
     version = info['CFBundleShortVersionString']; number = info['CFBundleVersion']
     label = f'{version}-{number}-arm64'+('' if signed else '-LOCAL-UNSIGNED')
+    home = str(Path.home()).encode()
     def verify_code(path):
+        for file in path.rglob('*'):
+            if file.is_file() and not file.is_symlink() and home in file.read_bytes():
+                raise SystemExit(f'Refusing to package a path of this Mac: {file}')
         run('codesign','--verify','--deep','--strict',path)
         result = subprocess.run(['codesign','-dv','--verbose=4',str(path)],capture_output=True,text=True,check=True)
         details = result.stderr
