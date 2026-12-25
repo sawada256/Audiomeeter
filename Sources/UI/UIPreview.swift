@@ -7,6 +7,7 @@ import AppKit
 ///   --show eq|limiter|meters|inserts|picker|apps|order|settings:<page>|guide|macros|routing|diagnostics
 ///   --layout 5,5,3                hardware inputs, A buses, virtual pairs
 ///   --demo                        sample levels and names instead of silence
+///   --devices                     sample outputs: stereo, 8 and 18 channels, one unplugged, one unused
 ///   --moving                      with --demo: levels that change with every frame, to measure the cost of drawing
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
 ///   --check-eq                    drags, adds, deletes and undoes EQ points with real events, then quits
@@ -25,6 +26,7 @@ import AppKit
         if let size = value("--size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 { window.setContentSize(NSSize(width: size[0], height: size[1])) }
         if isDemo { Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in MainActor.assumeIsolated { demo() } } }
         if let layout = value("--layout")?.split(separator: ",").compactMap({ Int($0) }), layout.count == 3 { AppState.shared.setLayout(hardwareInputs: layout[0], physicalBuses: layout[1], virtualChannels: layout[2]) }
+        if ProcessInfo.processInfo.arguments.contains("--devices") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { sampleDevices() } } // After the real ones are listed.
         var target = window
         if ProcessInfo.processInfo.arguments.contains("--low-latency") { AppState.shared.setLowLatency(true) }
         if let name = value("--show") {
@@ -38,6 +40,17 @@ import AppKit
             write(target, to: path)
             exit(0)
         }
+    }
+    private static func sampleDevices() {
+        let state = AppState.shared
+        func device(_ id: UInt32, _ name: String, _ channels: Int) -> AudioDeviceInfo { AudioDeviceInfo(id: id, name: name, uid: "sample\(id)", inChannels: 0, outChannels: channels, sampleRate: 48000) }
+        let devices = [device(1, "MacBook Airのスピーカー", 2), device(2, "Audio 8 DJ", 8), device(3, "UMC1820 with a very long device name", 18), device(4, "Audiomeeter B1", 2)]
+        state.outputDevices = devices
+        for (bus, index) in [(BusID.A1, 0), (.A2, 1), (.A3, 2), (.B1, 3)] { state.buses[bus]?.deviceUID = devices[index].uid; state.buses[bus]?.deviceName = devices[index].name; state.buses[bus]?.channelOffset = 0 }
+        state.buses[.A2]?.leftChannel = 4; state.buses[.A2]?.rightChannel = 4; state.buses[.A2]?.mode = .mono
+        state.buses[.A3]?.leftChannel = 16; state.buses[.A3]?.rightChannel = 17
+        state.buses[.A4]?.deviceUID = nil; state.buses[.A4]?.deviceName = nil
+        state.buses[.A5]?.deviceUID = "unplugged"; state.buses[.A5]?.deviceName = "USB DAC"
     }
     private static func show(_ name: String) {
         let parts = name.split(separator: ":").map(String.init), center = DialogCenter.shared

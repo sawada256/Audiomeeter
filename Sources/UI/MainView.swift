@@ -39,9 +39,7 @@ public struct MainView: View {
             // Scroll bars that are always shown take their height from the strips.
             let scrolls = NSScroller.preferredScrollerStyle == .legacy && area.size.width < MixerLayout.minimumWidth(strips: strips.count, buses: buses.count, compact: true)
             let room = CGSize(width: area.size.width, height: area.size.height - (scrolls ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0))
-            let layout = MixerLayout.fit(room, strips: strips.count, buses: buses.count,
-                                         // One bus with selectable channels gives every bus the row, so they stay level.
-                                         channelRow: buses.contains { (appState.outputDevice($0)?.outChannels ?? 0) > 2 }, vuRow: showsVU)
+            let layout = MixerLayout.fit(room, strips: strips.count, buses: buses.count, vuRow: showsVU)
             ScrollView([.horizontal, .vertical], showsIndicators: true) {
                 HStack(alignment: .top, spacing: MixerLayout.spacing) {
                     ForEach(strips.filter(\.isHardware) + strips.filter(\.isVirtual)) { strip in ChannelStripView(stripID: strip, appState: appState) }

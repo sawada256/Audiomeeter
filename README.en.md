@@ -56,7 +56,7 @@ Three skins are available: Console, Studio Desk and Live (Settings → Appearanc
 - **Inputs**: 3–5 hardware inputs and two or three virtual inputs (**VAIO** = Mac system audio, **AUX** = calling apps and others, **AUX2** = expanded layout only).
 - **Outputs**: physical A1–A5 (speakers, headphones) and virtual B1/B2 (mixes for streaming, calling and recording apps; also B3 in the expanded layout). **A1 is the master clock.**
 - Per-input `A1–A5`, `B1`, `B2` buttons send any input to any output; a **routing matrix** window shows everything at once.
-- Left/right channels are selectable per input and output (the same channel for both gives mono); for multichannel devices also below the bus header.
+- Left/right channels are selectable per input and output (the same channel for both gives mono); for outputs also below the bus header.
 - **Low-latency mode**: the "Low latency" button in the top bar shortens the buffers and the reserve between devices to the minimum. Settings show where the delay comes from.
 - Independently clocked devices are synchronized by adaptive clock correction and sample-rate conversion. Inputs and extra output channels on the A1 device itself are read and written directly in the A1 callback, without correction.
 - Unplugged devices and stalled audio are detected and reconnected automatically.

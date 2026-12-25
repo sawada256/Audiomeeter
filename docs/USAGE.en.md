@@ -5,7 +5,7 @@
 ## First sound
 
 1. Follow [Installation](INSTALL.en.md), installing the app and HAL drivers as needed. Start at a low listening level.
-2. Select your speakers/interface using the button above A1.
+2. Select your speakers/interface using the "A1" button in the master section.
 3. Choose Audiomeeter VAIO for VAIO and Audiomeeter AUX for AUX. Select Audiomeeter VAIO as the macOS output to feed system audio into VAIO.
 4. Enable VAIO → A1, unmute both strips and adjust their faders.
 5. Select Audiomeeter B1 as the input of a call/recording app; enable B1 on each source you want to send.
@@ -81,6 +81,8 @@ Choose the recording source with SRC and format with FMT. Check the source meter
 ## Mac output and device volume
 
 "Mac output" in the top bar selects where apps play sound (the same setting as Sound in Control Center). "→ VAIO" switches to Audiomeeter VAIO in one tap; press it again to return to the previous output.
+
+Press a bus name such as "A1" to choose its output device; the device's name is shown in the lower half of the same button. "CH" below it shows the left and right channels in use, and can be pressed to change them on devices with more than two. The small "⌄" beside it switches Normal / Mix Down / Mono and is lit unless it is Normal.
 
 The bar under each A1–A5 device name is that device's macOS output volume. The device (driver) applies it last, to everything it plays, Audiomeeter's mix included. That is why speakers set to 0% stay silent after switching to VAIO with A1 on those speakers. B1/B2 share their OS volume with VAIO/AUX, normally held at 100%, so use their faders.
 

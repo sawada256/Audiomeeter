@@ -538,6 +538,8 @@ enum EnglishCatalog {
     "メニュー": "Menu",
     "使い方ガイド…": "Setup & Routing Guide…",
     "{0} の出力チャンネル": "{0} output channels",
+    "{0} の出力デバイス": "{0} output device",
+    "ステレオの扱い": "Stereo mode",
     "テンポ・キー・チューナー": "Tempo, key, tuner",
     "前へ移動": "Move back",
     "後ろへ移動": "Move forward",

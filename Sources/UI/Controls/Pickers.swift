@@ -131,7 +131,23 @@ struct VMTextField: View {
     }
 }
 
-/// Input or output device choice, identical on input strips and buses.
+/// The list of devices, identical on input strips and buses.
+struct DeviceMenuItems: View {
+    let devices: [AudioDeviceInfo]
+    let currentUID: String?
+    let select: (AudioDeviceInfo?) -> Void
+    var body: some View {
+        Button { select(nil) } label: { if currentUID == nil { Label(L10n.text("使用しない"), systemImage: "checkmark") } else { Text(L10n.text("使用しない")) } }
+        Divider()
+        ForEach(devices) { device in
+            Button { select(device) } label: {
+                if device.uid == currentUID { Label(device.name, systemImage: "checkmark") } else { Text(device.name) }
+            }
+        }
+    }
+}
+
+/// Input device choice of a strip.
 struct DeviceMenu: View {
     let devices: [AudioDeviceInfo]
     let currentUID: String?
@@ -139,28 +155,19 @@ struct DeviceMenu: View {
     let disconnected: String?
     let placeholder: String
     var background: Color
-    var height: CGFloat = 22
-    var fontSize: CGFloat = 10
     let select: (AudioDeviceInfo?) -> Void
     var body: some View {
         let current = devices.first { $0.uid == currentUID }
         let text = current?.name ?? disconnected ?? placeholder
-        VMMenu {
-            Button { select(nil) } label: { if currentUID == nil { Label(L10n.text("使用しない"), systemImage: "checkmark") } else { Text(L10n.text("使用しない")) } }
-            Divider()
-            ForEach(devices) { device in
-                Button { select(device) } label: {
-                    if device.uid == currentUID { Label(device.name, systemImage: "checkmark") } else { Text(device.name) }
-                }
-            }
-        } label: {
-            VMMenuLabel(text: text, colour: current != nil ? VMTheme.textPrimary : VMTheme.textSecondary, background: background, font: VMTheme.font(fontSize, .medium), height: height)
+        VMMenu { DeviceMenuItems(devices: devices, currentUID: currentUID, select: select) } label: {
+            VMMenuLabel(text: text, colour: current != nil ? VMTheme.textPrimary : VMTheme.textSecondary, background: background, font: VMTheme.font(10, .medium))
         }
         .help(text)
     }
 }
 
-/// L/R physical channel choice for one multi-channel device.
+/// L/R physical channel choice. With two channels or fewer there is nothing to choose: it then
+/// only shows them, in the same place and size.
 struct ChannelPairMenu: View {
     let name: String
     let count: Int
@@ -168,7 +175,7 @@ struct ChannelPairMenu: View {
     /// `true` = left.
     let set: (Bool, Int) -> Void
     let setPair: (Int) -> Void
-    var height: CGFloat = 18
+    private var text: String { count == 0 ? "—" : left == right ? "CH \(left + 1)" : "CH \(left + 1)/\(right + 1)" }
     private func title(_ channel: Int) -> String { "\(channel + 1)" }
     var body: some View {
         VMMenu {
@@ -180,8 +187,12 @@ struct ChannelPairMenu: View {
             Menu(L10n.text("左 L")) { ForEach(0..<count, id: \.self) { channel in Button { set(true, channel) } label: { row(title(channel), left == channel) } } }
             Menu(L10n.text("右 R")) { ForEach(0..<count, id: \.self) { channel in Button { set(false, channel) } label: { row(title(channel), right == channel) } } }
         } label: {
-            VMMenuLabel(text: left == right ? "CH \(left + 1) (mono)" : "CH \(left + 1) / \(right + 1)", font: VMTheme.font(9.5, .semibold, digits: true), height: height)
+            Text(text).font(VMTheme.font(9.5, .semibold, digits: true)).lineLimit(1).minimumScaleFactor(0.6)
+                .foregroundStyle(count > 2 ? VMTheme.textPrimary : VMTheme.textSecondary)
+                .padding(.horizontal, 3).frame(maxWidth: .infinity).frame(height: 18)
+                .background(VMTheme.grooveDark, in: VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1)).contentShape(Rectangle())
         }
+        .allowsHitTesting(count > 2)
         .accessibilityLabel(L10n.text("{0} の出力チャンネル", [name]))
         .accessibilityValue(left == right ? "\(left + 1)" : "\(left + 1), \(right + 1)")
         .help(L10n.text("このバスの音を出す左右の物理チャンネル。同じチャンネルを選ぶとモノラルに合成します"))

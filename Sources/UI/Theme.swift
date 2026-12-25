@@ -242,8 +242,7 @@ public struct MixerLayout: Equatable {
     public var stripWidth: CGFloat
     public var busWidth: CGFloat
     public var faderHeight: CGFloat
-    /// Extra bus rows present in this layout.
-    public var channelRow = false
+    /// Extra bus row present in this layout.
     public var vuRow = false
     static let vuHeight: CGFloat = 52
     public static let controlsHeight: CGFloat = 204
@@ -254,16 +253,16 @@ public struct MixerLayout: Equatable {
     private static func total(_ size: Widths, _ strips: Int, _ buses: Int) -> CGFloat { CGFloat(strips) * (size.strip + spacing) + CGFloat(buses) * (size.bus + spacing) + 20 }
     static func minimumWidth(strips: Int, buses: Int, compact small: Bool) -> CGFloat { total(small ? compact : narrow, strips, buses) }
 
-    static func fit(_ available: CGSize, strips: Int, buses: Int, channelRow: Bool = false, vuRow: Bool = false) -> MixerLayout {
+    static func fit(_ available: CGSize, strips: Int, buses: Int, vuRow: Bool = false) -> MixerLayout {
         func blend(_ a: Widths, _ b: Widths) -> Widths {
             let from = total(a, strips, buses), to = total(b, strips, buses), t = min(1, max(0, (available.width - from) / max(1, to - from)))
             return ((a.strip + (b.strip - a.strip) * t).rounded(.down), (a.bus + (b.bus - a.bus) * t).rounded(.down))
         }
         let size = available.width < total(narrow, strips, buses) ? blend(compact, narrow) : available.width < total(regular, strips, buses) ? blend(narrow, regular) : blend(regular, wide)
         // Everything above and below the fader, for the taller of the two strip kinds.
-        let fixed: CGFloat = max(392, 356 + (channelRow ? 22 : 0) + (vuRow ? vuHeight + 6 : 0))
+        let fixed: CGFloat = max(392, 356 + (vuRow ? vuHeight + 6 : 0))
         let height = max(fixed + 110, min(fixed + 460, available.height - 12))
-        return MixerLayout(stripHeight: height, stripWidth: size.strip, busWidth: size.bus, faderHeight: height - fixed, channelRow: channelRow, vuRow: vuRow)
+        return MixerLayout(stripHeight: height, stripWidth: size.strip, busWidth: size.bus, faderHeight: height - fixed, vuRow: vuRow)
     }
     static let standard = MixerLayout.fit(CGSize(width: 1260, height: 584), strips: 5, buses: 5)
 }

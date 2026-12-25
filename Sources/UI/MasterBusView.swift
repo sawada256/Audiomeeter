@@ -35,11 +35,6 @@ struct BusStripView: View {
     var body: some View {
         VStack(spacing: 4) {
             header
-            VMMenu {
-                ForEach(BusMode.allCases) { mode in
-                    Button { appState.setBusMode(bus: busID, mode: mode) } label: { if mode == settings.mode { Label(mode.rawValue, systemImage: "checkmark") } else { Text(mode.rawValue) } }
-                }
-            } label: { VMMenuLabel(text: settings.mode.rawValue, colour: VMTheme.textSecondary, font: VMTheme.fontLabel, height: 18) }
             LEDButton(label: L10n.text("Mute"), isActive: settings.isMuted, activeColor: VMTheme.ledMuteActive) { appState.toggleBusMute(bus: busID) }
             ForEach(appState.busProcessingOrder) { stage in
                 switch stage {
@@ -66,20 +61,56 @@ struct BusStripView: View {
 
     private var header: some View {
         VStack(spacing: 3) {
-            StripHeader(title: busID.name, short: busID.name, colour: VMTheme.busText(busID), virtual: busID.isVirtual)
-            DeviceMenu(devices: appState.outputDevices, currentUID: settings.deviceUID,
-                       disconnected: appState.disconnectedDeviceLabel(uid: settings.deviceUID, name: settings.deviceName),
-                       placeholder: L10n.text("未使用"), background: VMTheme.masterHeaderBg, height: 20, fontSize: 9.5) { appState.setBusDevice(bus: busID, device: $0) }
+            deviceKey
             DeviceVolumeBar(appState: appState, bus: busID).frame(height: 18)
-            if layout.channelRow {
-                if let device, device.outChannels > 2 {
-                    ChannelPairMenu(name: busID.name, count: device.outChannels, left: settings.leftChannel ?? settings.channelOffset ?? 0,
-                                    right: settings.rightChannel ?? min((settings.channelOffset ?? 0) + 1, device.outChannels - 1),
-                                    set: { appState.setBusChannel(bus: busID, left: $0, channel: $1) }, setPair: { appState.setBusChannels(bus: busID, offset: $0) })
-                        .disabled(appState.isStartingAudio)
-                } else { Color.clear.frame(height: 18) }
-            }
+            // Always there and always the same size, whatever device is chosen.
+            HStack(spacing: 2) {
+                ChannelPairMenu(name: busID.name, count: device?.outChannels ?? 0, left: settings.leftChannel ?? settings.channelOffset ?? 0,
+                                right: settings.rightChannel ?? min((settings.channelOffset ?? 0) + 1, max(0, (device?.outChannels ?? 2) - 1)),
+                                set: { appState.setBusChannel(bus: busID, left: $0, channel: $1) }, setPair: { appState.setBusChannels(bus: busID, offset: $0) })
+                    .disabled(appState.isStartingAudio)
+                modeKey
+            }.frame(height: 18)
         }
+    }
+
+    /// Bus name and device in one key that opens the device list.
+    private var deviceKey: some View {
+        let name = device?.name ?? appState.disconnectedDeviceLabel(uid: settings.deviceUID, name: settings.deviceName) ?? L10n.text("未使用")
+        return VMMenu {
+            DeviceMenuItems(devices: appState.outputDevices, currentUID: settings.deviceUID) { appState.setBusDevice(bus: busID, device: $0) }
+        } label: {
+            VStack(spacing: 0) {
+                StripHeader(title: busID.name, short: busID.name, colour: VMTheme.busText(busID), virtual: busID.isVirtual).frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) {
+                        Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(VMTheme.p.tape ? Color.black.opacity(0.6) : VMTheme.textSecondary).padding(.trailing, 5)
+                    }
+                Text(name).font(VMTheme.font(8.5, .medium)).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.center)
+                    .foregroundStyle(device == nil ? VMTheme.textSecondary : VMTheme.textPrimary)
+                    .padding(.horizontal, 3).frame(maxWidth: .infinity).frame(height: 24)
+            }
+            .background(VMTheme.masterHeaderBg, in: VMTheme.shape).clipShape(VMTheme.shape)
+            .overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1)).contentShape(Rectangle())
+        }
+        .help(name).accessibilityLabel(L10n.text("{0} の出力デバイス", [busID.name])).accessibilityValue(name)
+    }
+
+    /// Normal, Mix Down or Mono: rarely used, so only a chevron, lit while it is not Normal.
+    private var modeKey: some View {
+        let active = settings.mode != .normal
+        return VMMenu {
+            Section(L10n.text("ステレオの扱い")) {
+                ForEach(BusMode.allCases) { mode in
+                    Button { appState.setBusMode(bus: busID, mode: mode) } label: { if mode == settings.mode { Label(mode.rawValue, systemImage: "checkmark") } else { Text(mode.rawValue) } }
+                }
+            }
+        } label: {
+            Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(active ? VMTheme.onText : VMTheme.textSecondary)
+                .frame(width: 15, height: 18).background(active ? VMTheme.on : VMTheme.grooveDark, in: VMTheme.shape)
+                .overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1)).contentShape(Rectangle())
+        }
+        .fixedSize().help(L10n.text("ステレオの扱い") + ": " + settings.mode.rawValue)
+        .accessibilityLabel(L10n.text("ステレオの扱い")).accessibilityValue(settings.mode.rawValue)
     }
 
     private var eq: some View {
