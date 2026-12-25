@@ -157,6 +157,7 @@ public final class AppState: ObservableObject {
     @Published var chainBypassMode = InsertBypassMode.full
     @Published var automaticPluginRestart = true
     @Published var pluginsRestInSilence = true
+    private var deviceChoices = DeviceChoices()
     @Published var insertHasBypassParameter: [UUID: Bool] = [:]
     var pluginRestartCounts: [UUID: Int] = [:]
     private var pluginFaultSince: [UUID: Date] = [:]
@@ -491,31 +492,39 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Whether the app may pick a device: none is set, and the user did not remove it.
+    func assignsAutomatically(_ target: InsertTarget) -> Bool {
+        switch target {
+        case .strip(let strip): return deviceChoices.assignsAutomatically(target, current: strips[strip]?.deviceUID)
+        case .bus(let bus): return deviceChoices.assignsAutomatically(target, current: buses[bus]?.deviceUID)
+        }
+    }
+
     private func autoAssignVirtualDevices() {
         // 1. Virtual Input 1 (VAIO): Audiomeeter VAIO, Audiomeeter, or BlackHole 2ch
         if let vaio = inputDevices.first(where: { DedicatedDevice.vaio.contains($0.uid) || DedicatedDevice.vaioNames.contains($0.name) || $0.name == "BlackHole 2ch" }) {
-            if strips[.virtualVAIO]?.deviceUID == nil {
+            if assignsAutomatically(.strip(.virtualVAIO)) {
                 setStripDevice(strip: .virtualVAIO, device: vaio)
             }
         }
 
         // 2. Virtual Input 2 (AUX): Audiomeeter AUX or BlackHole 16ch
         if let aux = inputDevices.first(where: { DedicatedDevice.aux.contains($0.uid) || DedicatedDevice.auxNames.contains($0.name) || $0.name.contains("BlackHole 16ch") }) {
-            if strips[.virtualAUX]?.deviceUID == nil {
+            if assignsAutomatically(.strip(.virtualAUX)) {
                 setStripDevice(strip: .virtualAUX, device: aux)
             }
         }
 
         // 3. Virtual Output B1 (VAIO Out): Audiomeeter B1 ONLY (never assign to Audiomeeter playback!)
         if let outB1 = outputDevices.first(where: { DedicatedDevice.b1.contains($0.uid) }) {
-            if buses[.B1]?.deviceUID == nil {
+            if assignsAutomatically(.bus(.B1)) {
                 setBusDevice(bus: .B1, device: outB1)
             }
         }
 
         // 4. Virtual Output B2 (AUX Out): Audiomeeter B2 ONLY (never assign to Audiomeeter AUX playback!)
         if let outB2 = outputDevices.first(where: { DedicatedDevice.b2.contains($0.uid) }) {
-            if buses[.B2]?.deviceUID == nil {
+            if assignsAutomatically(.bus(.B2)) {
                 setBusDevice(bus: .B2, device: outB2)
             }
         }
@@ -524,7 +533,7 @@ public final class AppState: ObservableObject {
         autoAssignExpansionDevices()
 
         // 5. Default Output for A1 (Master Clock)
-        if buses[.A1]?.deviceUID == nil {
+        if assignsAutomatically(.bus(.A1)) {
             if let defOut = outputDevices.first(where: { $0.isDefaultOutput && !$0.name.contains("BlackHole") && !$0.name.contains("Audiomeeter") }) {
                 setBusDevice(bus: .A1, device: defOut)
             } else if let nonVirtualOut = outputDevices.first(where: { !$0.name.contains("BlackHole") && !$0.name.contains("Audiomeeter") && $0.outChannels > 0 }) {
@@ -533,7 +542,7 @@ public final class AppState: ObservableObject {
         }
 
         // 6. Default Hardware 1 to default input mic if unset
-        if strips[.hardware1]?.deviceUID == nil {
+        if assignsAutomatically(.strip(.hardware1)) {
             if let defIn = inputDevices.first(where: { $0.isDefaultInput && !$0.name.contains("BlackHole") && !$0.name.contains("Audiomeeter") }) {
                 setStripDevice(strip: .hardware1, device: defIn)
             }
@@ -543,11 +552,11 @@ public final class AppState: ObservableObject {
     /// AUX2 and B3 use their dedicated devices when those are installed and nothing else
     /// was chosen. Does nothing while the channels are hidden: they must not open a device.
     private func autoAssignExpansionDevices() {
-        if layout.contains(.virtualAUX2), strips[.virtualAUX2]?.deviceUID == nil,
+        if layout.contains(.virtualAUX2), assignsAutomatically(.strip(.virtualAUX2)),
            let aux2 = inputDevices.first(where: { DedicatedDevice.aux2.contains($0.uid) || DedicatedDevice.aux2Names.contains($0.name) }) {
             setStripDevice(strip: .virtualAUX2, device: aux2)
         }
-        if layout.contains(.B3), buses[.B3]?.deviceUID == nil, let b3 = outputDevices.first(where: { DedicatedDevice.b3.contains($0.uid) }) {
+        if layout.contains(.B3), assignsAutomatically(.bus(.B3)), let b3 = outputDevices.first(where: { DedicatedDevice.b3.contains($0.uid) }) {
             setBusDevice(bus: .B3, device: b3)
         }
     }
@@ -581,6 +590,7 @@ public final class AppState: ObservableObject {
 
     public func setStripDevice(strip: StripID, device: AudioDeviceInfo?) {
         guard !isStartingAudio else { return }
+        deviceChoices.record(.strip(strip), device: device?.uid)
         strips[strip]?.deviceUID = device?.uid
         strips[strip]?.deviceName = device?.name
         if let device, strips[strip]?.fitChannels(to: device.inChannels) == true { engine.updateStripSettings(strip: strip) { _ = $0.fitChannels(to: device.inChannels) } }
@@ -602,6 +612,7 @@ public final class AppState: ObservableObject {
             audioError = L10n.text("録音中は異なるサンプルレートのマスターへ切り替えできません。")
             return
         }
+        deviceChoices.record(.bus(bus), device: device?.uid)
         buses[bus]?.deviceUID = device?.uid
         buses[bus]?.deviceName = device?.name
         if let device, buses[bus]?.fitChannels(to: device.outChannels) == true { engine.updateBusSettings(bus: bus) { _ = $0.fitChannels(to: device.outChannels) } }
@@ -948,6 +959,7 @@ public final class AppState: ObservableObject {
         var chainBypassMode: InsertBypassMode?
         var automaticPluginRestart: Bool?
         var pluginsRestInSilence: Bool?
+        var deviceChoices: DeviceChoices?
         var hardwareInputCount: Int?
         var physicalBusCount: Int?
         var virtualChannelCount: Int?
@@ -990,6 +1002,7 @@ public final class AppState: ObservableObject {
         savedConfig.midiMappings = midiMappings; savedConfig.midiEnabled = midiEnabled
         savedConfig.defaultBypassMode = defaultBypassMode; savedConfig.chainBypassMode = chainBypassMode; savedConfig.automaticPluginRestart = automaticPluginRestart
         savedConfig.pluginsRestInSilence = pluginsRestInSilence; savedConfig.meterPoint = meterPoint
+        savedConfig.deviceChoices = deviceChoices
         savedConfig.hardwareInputCount = hardwareInputCount; savedConfig.physicalBusCount = physicalBusCount
         savedConfig.virtualChannelCount = virtualChannelCount
         savedConfig.lowLatency = lowLatencyEnabled; savedConfig.lowLatencyFrames = lowLatencyFrames
@@ -1037,6 +1050,7 @@ public final class AppState: ObservableObject {
         lowLatencyDirectPlugins = config.lowLatencyDirectPlugins ?? false
         if !isUIPreview { configureLowLatency() }
         meterRefreshRate = [15.0, 30.0, 60.0].contains(config.meterRate ?? 30) ? (config.meterRate ?? 30) : 30
+        deviceChoices = config.deviceChoices ?? DeviceChoices()
         meterPoint = config.meterPoint ?? .output; engine.meterPoint = meterPoint
         savedAppTrims = config.appTrims ?? [:]
         for (key, slots) in config.inserts ?? [:] {

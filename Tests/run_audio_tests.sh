@@ -18,7 +18,7 @@ ANALYSIS=($E/SpectrumAnalysis.swift $E/BusAnalysisTap.swift)
 ENGINE=("${DSP[@]}" "${ANALYSIS[@]}" $E/Resampler.swift $E/AudioBufferIO.swift $E/AudioDeviceManager.swift $E/AudioDeviceIO.swift $E/AudioRecorderPlayer.swift $E/PlaybackStreamer.swift $E/DAWDuplexTransport.swift $E/LatencyCompensation.swift $E/PluginInserts.swift $E/SidechainRouting.swift $E/AudiomeeterEngine.swift $E/EngineDiagnostics.swift)
 HAL=(-Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -framework Accelerate)
 
-TESTS=(localization desktop-controls media-capture pad-spectrum parametric-eq dsp-review bus-analysis music playback drift resampler-quality driver-trim hal-trim driver-duplex driver-on-demand virtual-device-publisher
+TESTS=(localization desktop-controls device-choices media-capture pad-spectrum parametric-eq dsp-review bus-analysis music playback drift resampler-quality driver-trim hal-trim driver-duplex driver-on-demand virtual-device-publisher
        mixer-latency bus-processing bus-routing sidechain-routing part-routing engine-review rest-paths meter-points midi-mapping macro-script hal-duplex)
 TIMED=(regression recorder-lifecycle plugin-worker synchronous-inserts plugin-load worker-bridge plugin-worker-lifecycle realtime-safety low-latency-hal installed-plugin-soak)
 
@@ -29,6 +29,7 @@ run_test() {
     case "$1" in
     localization) swiftc "${L10N[@]}" Tests/LocalizationTests.swift -o "$bin"; "$bin" ;;
     desktop-controls) swiftc "${L10N[@]}" Sources/State/DesktopControlsPreferences.swift Tests/DesktopControlsTests.swift -o "$bin"; "$bin" ;;
+    device-choices) swiftc "${SWIFT_FLAGS[@]}" "${L10N[@]}" $E/AudioTypes.swift Sources/State/DeviceChoices.swift Tests/DeviceChoicesTests.swift -o "$bin"; "$bin" ;;
     media-capture) swiftc "${L10N[@]}" Sources/State/DesktopControlsPreferences.swift Sources/State/MediaKeyCapture.swift Tests/MediaCaptureLifecycleTests.swift -o "$bin"; "$bin" ;;
     pad-spectrum) swiftc -O "${SWIFT_FLAGS[@]}" "${L10N[@]}" "${DSP[@]}" $E/SpectrumAnalysis.swift Tests/PadSpectrumTests.swift -o "$bin"; "$bin" ;;
     parametric-eq) swiftc -O "${SWIFT_FLAGS[@]}" "${L10N[@]}" "${DSP[@]}" Tests/ParametricEQTests.swift -o "$bin"; "$bin" ;;

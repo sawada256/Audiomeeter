@@ -55,8 +55,8 @@ extension AppState {
         let expected = VirtualDevicePublisher.Device.allCases.filter { VirtualDevicePublisher.isPublished($0) }
         guard !expected.contains(.aux2) || input != nil, !expected.contains(.b3) || output != nil else { return }
         expansionDevicesPending = false
-        if let input, strips[.virtualAUX2]?.deviceUID == nil || strips[.virtualAUX2]?.deviceUID == input.uid { setStripDevice(strip: .virtualAUX2, device: input) }
-        if let output, buses[.B3]?.deviceUID == nil || buses[.B3]?.deviceUID == output.uid { setBusDevice(bus: .B3, device: output) }
+        if let input, assignsAutomatically(.strip(.virtualAUX2)) || strips[.virtualAUX2]?.deviceUID == input.uid { setStripDevice(strip: .virtualAUX2, device: input) }
+        if let output, assignsAutomatically(.bus(.B3)) || buses[.B3]?.deviceUID == output.uid { setBusDevice(bus: .B3, device: output) }
         refreshExpansionState()
     }
 
