@@ -62,6 +62,7 @@ class PluginWorker final : public JUCEApplication, private Timer {
     static constexpr int editorReleaseTicks=3;
     int editorHiddenTicks=0;
     int tailTicks=0;
+    int accessoryTicks=0;
     // Plugin DSP runs against the mixer's block deadline, so schedule it like an
     // audio IO thread. The kernel demotes it if it exceeds the declared budget.
     static void makeRealtime(double sampleRate,uint32_t quantum) {
@@ -228,7 +229,9 @@ public:
         if(metadata.replaceWithText(text)) savedMetadata=std::move(text);
     }
     void timerCallback() override {
-        vm_stay_accessory(); // One property read; plugins can change it at any time.
+        // Plugins can change it at any time. Asking macOS is most of what an idle worker does, so
+        // without an open window once a second is enough.
+        if(editorWasVisible || ++accessoryTicks>=10) { accessoryTicks=0;vm_stay_accessory(); }
         auto editor=__atomic_load_n(&shared->editorCommand,__ATOMIC_ACQUIRE);
         // Creating an editor can take seconds or run a modal loop (a licence dialog), in which
         // this timer keeps firing. Acknowledge first, so the app does not mistake a slow editor
