@@ -146,13 +146,16 @@ private final class SpectrumTracker {
     private let fft: SpectrumFFT
     private var history: [Float] = []
     private var averaged: [Float] = []
+    private var silentFrames = 0 // At the end of the history.
+    private var silence: (sampleRate: Double, display: [Float])?
     init(configuration: SpectrumModuleConfiguration) {
         self.configuration = configuration
         fft = SpectrumFFT(size: configuration.size, window: configuration.window)
         reset()
     }
-    func reset() { history = [Float](repeating: 0, count: fft.size * 2); averaged = [] }
+    func reset() { history = [Float](repeating: 0, count: fft.size * 2); averaged = []; silentFrames = fft.size }
     func append(_ interleaved: UnsafePointer<Float>, frames: Int) {
+        silentFrames = isDigitalSilence(interleaved, count: frames * 2) ? min(fft.size, silentFrames + frames) : 0
         let count = min(frames, fft.size) * 2, keep = history.count - count
         history.withUnsafeMutableBufferPointer { buffer in
             let base = buffer.baseAddress!
@@ -161,6 +164,14 @@ private final class SpectrumTracker {
         }
     }
     func frame(sampleRate: Double, elapsed: Double) -> [Float] {
+        // Nothing in the window and the average faded far below the scale: the display stands still.
+        if silentFrames >= fft.size && (averaged.max() ?? 0) < 1e-20 {
+            if silence?.sampleRate != sampleRate {
+                averaged = [Float](repeating: 0, count: fft.size / 2)
+                silence = (sampleRate, SpectrumFFT.display(averaged, rate: Float(sampleRate), size: fft.size, slope: configuration.slope, smoothing: configuration.smoothing))
+            }
+            return silence!.display
+        }
         let powers = fft.powers(history)
         if averaged.count != powers.count { averaged = powers } else {
             let keep: Float = configuration.averageSeconds > 0 ? expf(-Float(elapsed) / configuration.averageSeconds) : 0

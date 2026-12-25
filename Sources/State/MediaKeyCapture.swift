@@ -38,6 +38,7 @@ final class MediaKeyCapture: @unchecked Sendable {
             guard shouldRun else { return }
             connect()
             let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkCapture() }
+            timer.tolerance = 1
             RunLoop.current.add(timer, forMode: .default)
             // A stop may arrive between startup and entering the run loop.
             if isActive { CFRunLoopRun() }

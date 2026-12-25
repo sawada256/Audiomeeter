@@ -32,6 +32,7 @@ import CoreAudio
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.repairMediaCapture() }
         }
+        timer.tolerance = 1 // Lets macOS wake the processor for several timers at once.
         refreshTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
@@ -133,7 +134,9 @@ import CoreAudio
             }
         }
         enforce()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in Task { @MainActor in self?.enforce() } }
+        // The listeners do the work; this only catches a notification that got lost.
+        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in Task { @MainActor in self?.enforce() } }
+        timer?.tolerance = 3
     }
     private func enforce() {
         for (id, savedAddress, _) in listeners {

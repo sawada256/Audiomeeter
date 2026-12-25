@@ -30,7 +30,10 @@ import Combine
     var frame = Frame() {
         didSet {
             guard frame != oldValue else { return }
+            // One transaction for all of them: each meter on its own would be a round of drawing.
+            CATransaction.begin(); CATransaction.setDisableActions(true)
             for case let display? in displays.values.map(\.display) { display.show(frame) }
+            CATransaction.commit()
             let reducing = Set(frame.buses.lazy.filter { $0.value.limiterReductionDB > 0.001 }.map(\.key))
             if reducing != limiters.reducing { limiters.reducing = reducing }
         }

@@ -187,6 +187,7 @@ final class VUDialView: NSView {
     }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); needsLayout = true }
 
+    private var shownLamp: Bool?
     func show(_ next: VUReading.Needle, animated: Bool = true) {
         let now = CACurrentMediaTime(), elapsed = now - lastUpdate
         lastUpdate = now
@@ -198,8 +199,10 @@ final class VUDialView: NSView {
         // The left stop sits a little below -20.
         let turn = CATransform3DMakeRotation(geometry.rotation(CGFloat(next.position)), 0, 0, 1)
         needle.transform = turn; shade.transform = turn
+        if lit != shownLamp { shownLamp = lit
         lamp.backgroundColor = lit ? NSColor(srgbRed: 1, green: 0.18, blue: 0.10, alpha: 1).cgColor : NSColor(srgbRed: 0.32, green: 0.09, blue: 0.06, alpha: 1).cgColor
         lamp.shadowOpacity = lit ? 0.9 : 0; lamp.shadowColor = NSColor.red.cgColor; lamp.shadowRadius = 3; lamp.shadowOffset = .zero
+        }
         CATransaction.commit()
     }
 }
