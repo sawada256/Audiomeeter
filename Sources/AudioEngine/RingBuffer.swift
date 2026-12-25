@@ -1,6 +1,15 @@
 import Foundation
 import Darwin
 import VMNative
+import Accelerate
+
+/// Digital silence. Virtual devices deliver exact zeros while no app plays, so this is the
+/// normal state of most channels, and what a stage at rest makes of it is known beforehand.
+@inline(__always) func isDigitalSilence(_ samples: UnsafePointer<Float>, count: Int) -> Bool {
+    var peak: Float = 0
+    vDSP_maxmgv(samples, 1, &peak, vDSP_Length(count))
+    return peak == 0
+}
 
 /// Host clock in seconds, readable from an IO callback.
 public enum HostClock {

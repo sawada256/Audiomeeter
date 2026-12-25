@@ -1,13 +1,6 @@
 import Foundation
 import Accelerate
 
-/// Digital silence. Virtual devices deliver exact zeros while no app plays, so this is the
-/// normal state of most channels, and what a stage at rest makes of it is known beforehand.
-@inline(__always) func isDigitalSilence(_ samples: UnsafePointer<Float>, count: Int) -> Bool {
-    var peak: Float = 0
-    vDSP_maxmgv(samples, 1, &peak, vDSP_Length(count))
-    return peak == 0
-}
 /// Fader stage: the gain runs from `current` to `target` over the block. Between changes it is
 /// constant, which the CPU does several samples at a time.
 @inline(__always) private func applyGain(_ buffer: UnsafeMutablePointer<Float>, frames: Int, current: inout Float, target: Float, left: Float = 1, right: Float = 1) {
