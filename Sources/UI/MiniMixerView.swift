@@ -57,7 +57,7 @@ struct MiniMixerView: View {
                             MiniGainSlider(value: gain(target), range: -60...12, neutral: 0, scrollStep: preferences.gainStep, reverseTrackpad: preferences.reverseTrackpadScroll ?? true, reverseMouse: preferences.reverseMouseScroll ?? true, label: L10n.text("{0} フェーダー", [String(describing: target.name)]), muted: muted).frame(height: 28)
                             Text(String(format: "%+.1f", gain(target).wrappedValue)).font(VMTheme.font(9.5, .medium, digits: true)).frame(width: 38)
                         }
-                        if options.meter { LiveCompactStereoMeter(meters: state.meterStore, target: target).frame(width: options.fader ? 58 : 222, height: 12).accessibilityLabel(L10n.text("{0} レベルメーター", [String(describing: target.name)])) }
+                        if options.meter { LevelMeter(meters: state.meterStore, target: target, style: .horizontal).frame(width: options.fader ? 58 : 222, height: 12).accessibilityLabel(L10n.text("{0} レベルメーター", [String(describing: target.name)])) }
                     }.frame(height: 28)
                 }
             }
@@ -157,37 +157,6 @@ private struct MiniGainSlider: NSViewRepresentable {
             NSColor(theme: VMTheme.faderTrack).setFill(); NSBezierPath(roundedRect: NSRect(x: 5, y: y-2, width: width, height: 4), xRadius: 2, yRadius: 2).fill()
             NSColor(theme: muted ? VMTheme.textSecondary : VMTheme.on).setFill(); NSBezierPath(roundedRect: NSRect(x: 5, y: y-2, width: width * fraction, height: 4), xRadius: 2, yRadius: 2).fill()
             NSColor(theme: muted ? VMTheme.textSecondary : VMTheme.textPrimary).setFill(); NSBezierPath(roundedRect: NSRect(x: x-3, y: y-6, width: 6, height: 12), xRadius: VMTheme.corner == 0 ? 0 : 2, yRadius: VMTheme.corner == 0 ? 0 : 2).fill()
-        }
-    }
-}
-
-private struct LiveCompactStereoMeter: View {
-    @ObservedObject var meters: MixerMeterStore
-    let target: InsertTarget
-    var body: some View { CompactStereoMeter(level: meters.level(target)) }
-}
-
-/// Horizontal stereo meter with the same scale colours as the strip meters.
-struct CompactStereoMeter: View {
-    let level: MeterLevel
-    private static func fraction(_ db: Float) -> CGFloat { db.isFinite ? CGFloat(min(1, max(0, (db + 60) / 66))) : 0 }
-    @Environment(\.displayScale) private var displayScale
-    var body: some View {
-        let channels = [(level.leftRMSDB, level.leftPeakDB), (level.rightRMSDB, level.rightPeakDB)], scale = displayScale
-        Canvas { context, size in
-            let p = VMTheme.p, bar = (size.height - 1) / 2
-            func snap(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
-            let yellow = snap(size.width * Self.fraction(-12)), red = snap(size.width * Self.fraction(-1))
-            for (row, channel) in channels.enumerated() {
-                let y = CGFloat(row) * (bar + 1), end = snap(size.width * Self.fraction(channel.0))
-                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: bar)), with: .color(p.meterTrack))
-                func zone(_ from: CGFloat, _ to: CGFloat, _ colour: Color) {
-                    if min(end, to) > from { context.fill(Path(CGRect(x: from, y: y, width: min(end, to) - from, height: bar)), with: .color(colour)) }
-                }
-                zone(0, yellow, p.meterLow); zone(yellow, red, p.meterMid); zone(red, size.width, p.meterHigh)
-                let peak = Self.fraction(channel.1)
-                if peak > 0 { context.fill(Path(CGRect(x: snap(max(0, size.width * peak - 1.5)), y: y, width: 1.5, height: bar)), with: .color(p.meterPeak)) }
-            }
         }
     }
 }

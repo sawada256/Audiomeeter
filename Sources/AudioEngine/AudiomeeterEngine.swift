@@ -90,12 +90,14 @@ public final class AudiomeeterEngine {
 
     // Runtime switches are atomics, so changing them never stops device IO.
     private let optionFlags = vm_counter_create()!
-    private enum Option: UInt64 { case latencyCompensation = 1, outputBusAlignment = 2, sidechainAlignment = 4, lowLatency = 8 }
+    private enum Option: UInt64 { case latencyCompensation = 1, outputBusAlignment = 2, sidechainAlignment = 4, lowLatency = 8, meteringOff = 16 }
     private func option(_ option: Option) -> Bool { vm_counter_load(optionFlags) & option.rawValue != 0 }
     private func setOption(_ option: Option, _ value: Bool) {
         let flags = vm_counter_load(optionFlags)
         vm_counter_store(optionFlags, value ? flags | option.rawValue : flags & ~option.rawValue)
     }
+    /// Whether anybody looks at the strip and bus levels. While off they are not measured and read as silence.
+    var isMetering: Bool { get { !option(.meteringOff) } set { setOption(.meteringOff, !newValue) } }
     var latencyCompensationEnabled: Bool { get { option(.latencyCompensation) } set { setOption(.latencyCompensation, newValue) } }
     var outputBusAlignmentEnabled: Bool { get { option(.outputBusAlignment) } set { setOption(.outputBusAlignment, newValue) } }
     var sidechainAlignmentEnabled: Bool { get { option(.sidechainAlignment) } set { setOption(.sidechainAlignment, newValue) } }
@@ -894,6 +896,11 @@ public final class AudiomeeterEngine {
         let status = AudioDeviceCreateIOProcIDWithBlock(&proc, deviceID, nil) { [weak self] inNow, inInputData, inInputTime, outOutputData, outOutputTime in
             guard let self = self else { return }
             self.processMasterCycle(inputData: inInputData, outputData: outOutputData)
+    /// For the time in which nothing polls the meters.
+    func reclaimRetiredSettings() {
+        os_unfair_lock_lock(stateLock); drainRetiredSettingsLocked(); os_unfair_lock_unlock(stateLock)
+    }
+
         }
 
         guard status == noErr, let validProc = proc else {
@@ -973,6 +980,12 @@ public final class AudiomeeterEngine {
         if current == target {
             if muted { memset(buffer, 0, frames * 8) }
             return
+    @inline(__always) private func measure(_ buffer: UnsafePointer<Float>, _ frames: Int, after previous: MeterLevel?) -> MeterLevel {
+        MeterCalculator.compute(buffer: buffer, frames: frames, previousPeakL: previous?.leftPeakDB ?? -100, previousPeakR: previous?.rightPeakDB ?? -100, sampleRate: Float(engineSampleRate))
+    }
+    // Render callback only.
+    private var wasMetering = true, metersUnpublished = false
+
         }
         let step = (target - current) / Float(frames)
         for frame in 0..<frames {
@@ -1032,6 +1045,7 @@ public final class AudiomeeterEngine {
         // cycle: clearing on the previous cycle's answer would let the first
         // cycle after a route is enabled add on top of a stale block.
         if cycleHasPartSends {
+        let metering = flags & Option.meteringOff.rawValue == 0
             for node in 0..<MixerTopology.nodes where partReceivers & (1 << node) != 0 {
                 partSendBuffers[node].update(repeating: 0, count: clampedFrames * 2); partSendLatency[node] = 0
             }
@@ -1050,6 +1064,13 @@ public final class AudiomeeterEngine {
                     if read < clampedFrames { buffer.advanced(by: read * 2).update(repeating: 0, count: (clampedFrames - read) * 2) }
                 } else { inputRingBuffers[strip]?.readForPlayback(into: buffer, frameCount: clampedFrames) }
                 // One NaN or Inf from a driver would otherwise stay in every recursive
+        if wasMetering && !metering {
+            // The next look must not start with levels from the last one.
+            for strip in allStrips { realtimeStripMeters[strip] = MeterLevel() }
+            for bus in allBuses { realtimeBusMeters[bus] = MeterLevel() }
+        }
+        if metering || wasMetering { metersUnpublished = true }
+        wasMetering = metering
                 // filter after it (0 * NaN is NaN) and turn each bus the strip feeds
                 // into NaN, which the bus fader then silences for good. The sum is a
                 // cheap vectorised test; the scrub only runs on a bad block.
@@ -1121,16 +1142,7 @@ public final class AudiomeeterEngine {
                 let routed = cycleStripRoutes[node] | (mixedStripRoutes[node] ?? 0) != 0
                 if stripNeedsHistory[node] || (routed && (latencyCompensation || sidechainAlignment)) { stripHistories[strip]?.write(mixBuf, frames: clampedFrames) }
                 else { stripHistories[strip]?.invalidate() }
-                // Compute Strip Meter
-                let prevMeter = realtimeStripMeters[strip] ?? MeterLevel()
-                let newMeter = MeterCalculator.compute(
-                    buffer: mixBuf,
-                    frames: clampedFrames,
-                    previousPeakL: prevMeter.leftPeakDB,
-                    previousPeakR: prevMeter.rightPeakDB,
-                    sampleRate: Float(engineSampleRate)
-                )
-                realtimeStripMeters[strip] = newMeter
+                if metering { realtimeStripMeters[strip] = measure(mixBuf, clampedFrames, after: realtimeStripMeters[strip]) }
             } else {
                 let bus = BusID(rawValue: node - MixerTopology.strips)!
                 guard let bBuf = busMixBuffers[bus], let dsp = busDSPs[bus] else { continue }
@@ -1223,17 +1235,11 @@ public final class AudiomeeterEngine {
             let delay = outputAlignment ? maximumOutputLatency - (nodeLatencies[MixerTopology.node(bus)] - busManualLatencies[bus.rawValue]) : 0
             realtimeCompensation[MixerTopology.node(bus)] = delay
             busOutputDelays[bus]?.process(bBuf, frames: clampedFrames, delay: delay)
-            // Compute Bus Meter
-            let prevMeter = realtimeBusMeters[bus] ?? MeterLevel()
-            var newMeter = MeterCalculator.compute(
-                buffer: bBuf,
-                frames: clampedFrames,
-                previousPeakL: prevMeter.leftPeakDB,
-                previousPeakR: prevMeter.rightPeakDB,
-                sampleRate: Float(engineSampleRate)
-            )
-            newMeter.limiterReductionDB = setting.isMuted ? 0 : (busDSPs[bus]?.limiterReductionDB ?? 0)
-            realtimeBusMeters[bus] = newMeter
+            if metering {
+                var level = measure(bBuf, clampedFrames, after: realtimeBusMeters[bus])
+                level.limiterReductionDB = setting.isMuted ? 0 : (busDSPs[bus]?.limiterReductionDB ?? 0)
+                realtimeBusMeters[bus] = level
+            }
             busAnalysisTap.write(bus: bus, bBuf, frames: clampedFrames)
 
             if dawOutputs[bus] != nil { dawRings[bus]?.write(from: bBuf, frameCount: clampedFrames, at: HostClock.now) }
@@ -1275,8 +1281,11 @@ public final class AudiomeeterEngine {
         // preferable to missing an audio deadline.
         if os_unfair_lock_trylock(stateLock) {
             for i in 0..<MixerTopology.nodes { publishedCompensation[i] = realtimeCompensation[i]; publishedNodeLatencies[i] = nodeLatencies[i] }
-            for strip in allStrips { stripMeters[strip] = realtimeStripMeters[strip] }
-            for bus in allBuses { busMeters[bus] = realtimeBusMeters[bus] }
+            if metersUnpublished {
+                metersUnpublished = false
+                for strip in allStrips { stripMeters[strip] = realtimeStripMeters[strip] }
+                for bus in allBuses { busMeters[bus] = realtimeBusMeters[bus] }
+            }
             os_unfair_lock_unlock(stateLock)
         }
         for node in 0..<MixerTopology.strips { mixedStripRoutes[node] = cycleStripRoutes[node] }

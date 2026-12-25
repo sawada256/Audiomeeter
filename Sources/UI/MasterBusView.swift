@@ -47,7 +47,7 @@ struct BusStripView: View {
                 case .preInserts: insertPreview
                 case .postInserts, .fader: EmptyView() // Both are represented inside the unified INSERT panel.
                 case .limiter:
-                    LiveLimiterButton(meters: appState.meterStore, bus: busID, enabled: settings.isLimiterEnabled ?? true,
+                    LiveLimiterButton(limiters: appState.meterStore.limiters, bus: busID, enabled: settings.isLimiterEnabled ?? true,
                                       toggle: { appState.setBusLimiter(bus: busID, enabled: !(settings.isLimiterEnabled ?? true)) },
                                       edit: { DialogCenter.shared.show(.limiter(busID)) })
                 }
@@ -174,15 +174,13 @@ struct EQMiniCurve: View, Equatable {
 }
 
 private struct LiveLimiterButton: View {
-    @ObservedObject var meters: MixerMeterStore
+    @ObservedObject var limiters: MixerMeterStore.LimiterActivity
     let bus: BusID
     let enabled: Bool
     let toggle: () -> Void
     let edit: () -> Void
     var body: some View {
-        // Every meter frame lands here. Only the flags below matter to the button, so it
-        // is rebuilt when one of them changes, not 30 times a second per bus.
-        LimiterBlinkButton(reducing: enabled && (meters.frame.buses[bus]?.limiterReductionDB ?? 0) > 0.001, enabled: enabled, skin: VMTheme.skin, toggle: toggle, edit: edit).equatable()
+        LimiterBlinkButton(reducing: enabled && limiters.reducing.contains(bus), enabled: enabled, skin: VMTheme.skin, toggle: toggle, edit: edit).equatable()
     }
 }
 

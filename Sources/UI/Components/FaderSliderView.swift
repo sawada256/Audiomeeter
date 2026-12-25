@@ -21,7 +21,7 @@ struct FaderSection: View {
                 FaderSliderView(gainDB: $gainDB, height: height, scrollStep: controls.gainStep,
                                 reverseTrackpadScroll: controls.reverseTrackpadScroll ?? true, reverseMouseScroll: controls.reverseMouseScroll ?? true, onMIDILearn: onMIDILearn)
                 FaderScale(numbers: showsNumbers).frame(width: showsNumbers ? 20 : 7, height: height)
-                LiveVUMeterView(meters: meters, target: target, height: height, width: showsNumbers ? 18 : tight ? 13 : 15)
+                LevelMeter(meters: meters, target: target).frame(width: showsNumbers ? 18 : tight ? 13 : 15, height: height)
             }
             VMValueBox(value: Binding(get: { Double(gainDB) }, set: { gainDB = Float($0) }), range: -60...12, step: 0.1, label: L10n.text("フェーダー"),
                        format: { $0 <= -59.95 ? "−∞ dB" : String(format: "%+.1f dB", $0) }, width: tight ? 58 : 66)

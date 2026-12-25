@@ -65,7 +65,7 @@ struct TapeRecorderView: View {
                 recorder.stopPlayback()
             }
             key("repeat", L10n.text("繰り返し"), active: recorder.isLooping, colour: VMTheme.on) { recorder.isLooping.toggle() }
-            RecorderSourceMeter(meters: appState.meterStore, source: recorder.recordingSource).frame(width: 92, height: 12).padding(.leading, 8)
+            LevelMeter(meters: appState.meterStore, target: recorder.recordingSource.target, style: .horizontal).frame(width: 92, height: 12).padding(.leading, 8)
                 .accessibilityLabel(L10n.text("録音ソース {0} レベルメーター", [recorder.recordingSource.displayName]))
                 .help(L10n.text("選択中の録音ソースの入力レベル。録音前にも確認できます"))
         }
@@ -127,12 +127,6 @@ struct TapeRecorderView: View {
         let hundredths = Int((seconds.isFinite ? max(0, seconds) : 0) * 100)
         return String(format: "%02d:%02d.%02d", hundredths / 6000, hundredths / 100 % 60, hundredths % 100)
     }
-}
-
-private struct RecorderSourceMeter: View {
-    @ObservedObject var meters: MixerMeterStore
-    let source: RecordingSource
-    var body: some View { CompactStereoMeter(level: meters.level(source.target)) }
 }
 
 private struct TapeReel: View {

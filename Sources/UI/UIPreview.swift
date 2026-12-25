@@ -7,11 +7,13 @@ import AppKit
 ///   --show eq|limiter|meters|inserts|picker|apps|order|settings:<page>|guide|macros|routing|diagnostics
 ///   --layout 5,5,3                hardware inputs, A buses, virtual pairs
 ///   --demo                        sample levels and names instead of silence
+///   --moving                      with --demo: levels that change with every frame, to measure the cost of drawing
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
 ///   --check-eq                    drags, adds, deletes and undoes EQ points with real events, then quits
 ///   --snapshot file.png           writes the window (no screen-recording permission) and quits
 @MainActor enum UIPreview {
     static let isActive = ProcessInfo.processInfo.arguments.contains("--ui-preview")
+    static let isDemo = isActive && ProcessInfo.processInfo.arguments.contains("--demo")
     private static func value(_ name: String) -> String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
@@ -20,7 +22,7 @@ import AppKit
     static func run(_ window: NSWindow) {
         guard isActive else { return }
         if let size = value("--size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 { window.setContentSize(NSSize(width: size[0], height: size[1])) }
-        if ProcessInfo.processInfo.arguments.contains("--demo") { Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in MainActor.assumeIsolated { demo() } } }
+        if isDemo { Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in MainActor.assumeIsolated { demo() } } }
         if let layout = value("--layout")?.split(separator: ",").compactMap({ Int($0) }), layout.count == 3 { AppState.shared.setLayout(hardwareInputs: layout[0], physicalBuses: layout[1], virtualChannels: layout[2]) }
         var target = window
         if ProcessInfo.processInfo.arguments.contains("--low-latency") { AppState.shared.setLowLatency(true) }
@@ -203,7 +205,8 @@ import AppKit
         exit(failures == 0 ? 0 : 1)
     }
     private static var noise = (0..<960).map { _ in Float(0) }, brown: Float = 0
-    private static var musicFrame = 0
+    private static var musicFrame = 0, demoTick = 0
+    private static let isMoving = ProcessInfo.processInfo.arguments.contains("--moving")
     private static func demo() {
         for i in 0..<480 { let white = Float.random(in: -0.4...0.4); brown = brown * 0.97 + white * 0.12; noise[i * 2] = brown + white * 0.05; noise[i * 2 + 1] = brown * 0.8 - white * 0.05 }
         if ProcessInfo.processInfo.arguments.contains("--music") { // A minor at 124 BPM, or one note with --note.
@@ -222,13 +225,18 @@ import AppKit
             let gain = [Float(0.9), 0.3, 0, 0.6, 0.12, 1.3, 0.45, 0.2][index % 8]
             state.engine.busAnalysisTap.write(bus: bus, noise.map { $0 * gain }, frames: 480)
         }
+        demoTick += 1
+        let swing: Float = isMoving ? 9 * sin(Float(demoTick) * 0.07) : 0
         func level(_ rms: Float) -> MeterLevel {
             var value = MeterLevel()
+            let rms = rms + swing
             value.leftRMSDB = rms; value.rightRMSDB = rms - 1.5; value.leftPeakDB = rms + 7; value.rightPeakDB = rms + 5
             return value
         }
-        for (index, strip) in StripID.allCases.enumerated() { state.stripMeters[strip] = level([-18, -32, -60, -9, -24, -40, -14, -20][index % 8]) }
-        for (index, bus) in BusID.allCases.enumerated() { state.busMeters[bus] = level([-8, -20, -60, -15, -28, -12, -33, -18][index % 8]) }
+        var frame = state.meterStore.frame
+        for (index, strip) in StripID.allCases.enumerated() { frame.strips[strip] = level([-18, -32, -60, -9, -24, -40, -14, -20][index % 8]) }
+        for (index, bus) in BusID.allCases.enumerated() { frame.buses[bus] = level([-8, -20, -60, -15, -28, -12, -33, -18][index % 8]) }
+        state.meterStore.frame = frame
     }
     private static func write(_ window: NSWindow, to path: String) {
         guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
