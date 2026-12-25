@@ -545,6 +545,11 @@ enum EnglishCatalog {
     "クリック: エフェクトを追加": "Click: add an effect",
     "プラグインを同じブロックで処理": "Process plugins in the same block",
     "低遅延モード中、プラグインごとに増える1ブロックの遅延をなくします。重いプラグインは処理が間に合わず、原音が混じることがあります。": "In the low-latency mode, removes the block of delay that each plugin adds. A heavy plugin may not finish in time; the unprocessed sound is then heard for that moment.",
+    "ダブルクリック": "Double-click",
+    "フェーダー、つまみ、スライダー、PAD、EQのグラフに効きます。長くすると、ゆっくりしたダブルクリックでも元の値に戻せます。": "Applies to faders, knobs, sliders, pads and the EQ graph. With a longer interval, a slow double-click also resets a control.",
+    "2回のクリックの間隔": "Time between the two clicks",
+    "Macの設定に従う（{0} 秒）": "Follow the Mac ({0} s)",
+    "{0} 秒まで": "Up to {0} s",
     "macOS 14.4以降で使えます。": "Requires macOS 14.4 or later.",
     "処理が間に合わず、原音を通しています。低遅延時のバッファを大きくしてください。": "Processing is too late, so the unprocessed sound is passed on. Choose a larger low-latency buffer.",
     ]

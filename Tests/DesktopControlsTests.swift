@@ -1,5 +1,19 @@
 import Foundation
 @main struct DesktopControlsTests {
+    static func testClicks() {
+        var clicks = ClickSequence()
+        func press(_ time: Double, _ x: Double = 0, system: Int = 1, _ interval: Double? = 0.4) -> Int { clicks.press(at: time, x: x, y: 0, systemCount: system, interval: interval) }
+        precondition(press(1) == 1 && press(1.39) == 2 && press(1.5) == 3, "clicks within the interval belong together")
+        precondition(press(2) == 1 && press(2.41) == 1, "a later click starts again")
+        precondition(press(3) == 1 && press(3.1, 6) == 1 && press(3.2, 4) == 2, "both clicks must hit the same place")
+        precondition(press(4, system: 2) == 1, "the Mac's count is not used with an interval of our own")
+        _ = press(5); clicks.drag(x: 20, y: 0)
+        precondition(press(5.2) == 1, "grabbing again after a drag is not a double-click")
+        _ = press(6); clicks.drag(x: 3, y: 0)
+        precondition(press(6.2) == 2, "a trembling hand does not end the double-click")
+        precondition(press(7, system: 2, nil) == 2 && press(7.1, system: 1, nil) == 1, "nil follows the Mac")
+        precondition(press(7.2) == 1, "changing the setting starts afresh")
+    }
     static func main() throws {
         precondition(MixerMediaKey.action(0x0a00) == .increase)
         precondition(MixerMediaKey.action((1 << 16) | 0x0a00) == .decrease)
@@ -37,6 +51,10 @@ import Foundation
         precondition(migrated.reverseTrackpadScroll == true && migrated.reverseMouseScroll == true)
         precondition(migrated.hotkeys == prefs.hotkeys && migrated.overlayChannels == prefs.overlayChannels)
         precondition(MixerShortcut.overlayDefault.displayName == "⌃⇧Space")
+        precondition(migrated.doubleClickSeconds == nil, "settings without an interval follow the Mac")
+        migrated.doubleClickSeconds = 0.01; migrated.normalize(); precondition(migrated.doubleClickSeconds == 0.1)
+        migrated.doubleClickSeconds = .nan; migrated.normalize(); precondition(migrated.doubleClickSeconds == nil)
+        testClicks()
         print("Media key down/up/repeat isolation, preference bounds, channel selection and shortcut persistence passed")
     }
 }

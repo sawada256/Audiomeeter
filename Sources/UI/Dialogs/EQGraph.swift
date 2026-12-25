@@ -95,6 +95,7 @@ struct EQGraph: NSViewRepresentable {
 
         // MARK: Mouse
 
+        private let clicks = ControlClicks()
         private func point(_ event: NSEvent) -> NSPoint { convert(event.locationInWindow, from: nil) }
         private func handle(_ band: EQBandConfig) -> NSPoint { NSPoint(x: plot.x(band.freqHz), y: plot.y(band.handleDB)) }
         /// Nearest handle; the selected one wins where several lie on top of each other.
@@ -113,16 +114,16 @@ struct EQGraph: NSViewRepresentable {
         override func mouseExited(with event: NSEvent) { cursor = nil; hovered = nil; needsDisplay = true }
         override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self); finishScroll()
-            let location = point(event)
+            let location = point(event), double = clicks.count(event) == 2
             guard let index = hit(location) else {
-                if event.clickCount == 2, plot.rect.insetBy(dx: -4, dy: -8).contains(location) {
+                if double, plot.rect.insetBy(dx: -4, dy: -8).contains(location) {
                     editor.add(frequency: EQPlot.rounded(plot.frequency(location.x)), gain: (plot.decibels(location.y) * 10).rounded() / 10)
                     beginDrag(location, event) // The new point follows the mouse at once.
                 } else { editor.selection = nil }
                 needsDisplay = true; return
             }
             editor.selection = index
-            if event.clickCount == 2 {
+            if double {
                 editor.editBand(index) { band in if band.usesGain { band.gainDB = 0 } else { band.q = band.type == .notch ? 4 : 0.707 } }
                 editor.commit(); drag = nil; needsDisplay = true; return
             }
@@ -133,6 +134,7 @@ struct EQGraph: NSViewRepresentable {
             drag = Drag(index: index, origin: location, handle: handle(band), q: band.q, gain: band.gainDB, fine: event.modifierFlags.contains(.shift), width: event.modifierFlags.contains(.option))
         }
         override func mouseDragged(with event: NSEvent) {
+            clicks.drag(event)
             guard var drag, editor.bands.indices.contains(drag.index) else { return }
             let location = point(event); cursor = location
             if !drag.moved, hypot(location.x - drag.origin.x, location.y - drag.origin.y) < 2 { return }

@@ -50,11 +50,31 @@ struct MiniMixerChannel: Codable, Equatable {
     var fader = false
     var meter = false
 }
+/// Click counting with an interval of the app's own instead of the Mac's.
+struct ClickSequence {
+    /// How far apart two clicks of a double-click may be, in points.
+    static let reach: Double = 5
+    private var last: (time: TimeInterval, x: Double, y: Double)?
+    private var count = 0
+    /// `interval` nil: as macOS counted them.
+    mutating func press(at time: TimeInterval, x: Double, y: Double, systemCount: Int, interval: Double?) -> Int {
+        guard let interval else { last = nil; return systemCount }
+        let near = last.map { time >= $0.time && time - $0.time <= interval && hypot(x - $0.x, y - $0.y) <= Self.reach } ?? false
+        count = near ? count + 1 : 1
+        last = (time, x, y)
+        return count
+    }
+    mutating func drag(x: Double, y: Double) {
+        if let start = last, hypot(x - start.x, y - start.y) > Self.reach { last = nil }
+    }
+}
 struct DesktopControlsPreferences: Codable, Equatable {
     var gainStep: Double = 1
     // Optional fields preserve compatibility with settings saved before scroll controls.
     var reverseTrackpadScroll: Bool? = true
     var reverseMouseScroll: Bool? = true
+    /// Longest time between the clicks of a double-click on faders and other controls; nil follows the Mac.
+    var doubleClickSeconds: Double? = nil
     var mediaKeysEnabled = false
     var mediaTarget = 0
     var keepVirtualVolumeAtMaximum = true
@@ -70,6 +90,7 @@ struct DesktopControlsPreferences: Codable, Equatable {
         reverseTrackpadScroll = reverseTrackpadScroll ?? true
         reverseMouseScroll = reverseMouseScroll ?? true
         gainStep = gainStep.isFinite ? min(12, max(0.1, gainStep)) : 1
+        doubleClickSeconds = doubleClickSeconds.flatMap { $0.isFinite ? min(1, max(0.1, $0)) : nil }
         overlayOpacity = overlayOpacity.isFinite ? min(1, max(0.15, overlayOpacity)) : 0.9
         // Bus ids 0...7 (A1-A5, B1-B3) and strip ids 100...107 (IN 1-5, VAIO, AUX, AUX2).
         let valid = Set(Array(0...7) + Array(100...107))

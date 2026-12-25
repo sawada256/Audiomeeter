@@ -123,6 +123,8 @@ private struct MiniGainSlider: NSViewRepresentable {
         var scrollStep: Double = 1
         var reverseTrackpad = true, reverseMouse = true
         var muted = false
+        private var resetting = false
+        private let clicks = ControlClicks()
         var changed: ((Double) -> Void)?
         override init(frame: NSRect) { super.init(frame: frame); setAccessibilityElement(true); setAccessibilityRole(.slider) }
         required init?(coder: NSCoder) { fatalError() }
@@ -133,9 +135,9 @@ private struct MiniGainSlider: NSViewRepresentable {
             let fraction = min(1, max(0, Double((x - 5) / max(1, bounds.width - 10))))
             changed?(range.lowerBound + fraction * (range.upperBound - range.lowerBound))
         }
-        override func mouseDown(with event: NSEvent) { event.clickCount >= 2 ? changed?(neutral) : move(event) }
+        override func mouseDown(with event: NSEvent) { resetting = clicks.count(event) >= 2; resetting ? changed?(neutral) : move(event) }
         override func rightMouseDown(with event: NSEvent) { move(event) }
-        override func mouseDragged(with event: NSEvent) { move(event) }
+        override func mouseDragged(with event: NSEvent) { clicks.drag(event); if !resetting { move(event) } }
         override func rightMouseDragged(with event: NSEvent) { move(event) }
         override func scrollWheel(with event: NSEvent) {
             // Momentum should not keep changing gain after the fingers leave the trackpad.

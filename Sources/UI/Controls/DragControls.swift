@@ -25,6 +25,7 @@ struct DragSurface: NSViewRepresentable {
     final class Surface: NSView {
         var owner: DragSurface?
         private var start = 0.0, origin = NSPoint.zero, fine = false, resetting = false
+        private let clicks = ControlClicks()
         override init(frame: NSRect) { super.init(frame: frame); setAccessibilityElement(true); setAccessibilityRole(.slider) }
         required init?(coder: NSCoder) { fatalError() }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -34,7 +35,7 @@ struct DragSurface: NSViewRepresentable {
         private func rebase(_ point: NSPoint) { origin = point; start = owner?.position ?? 0 }
         override func mouseDown(with event: NSEvent) {
             guard let owner else { return }
-            resetting = event.clickCount == 2
+            resetting = clicks.count(event) == 2
             if resetting { owner.reset(); owner.ended?(); return }
             let point = convert(event.locationInWindow, from: nil)
             fine = event.modifierFlags.contains(.shift)
@@ -46,6 +47,7 @@ struct DragSurface: NSViewRepresentable {
             rebase(point)
         }
         override func mouseDragged(with event: NSEvent) {
+            clicks.drag(event)
             guard let owner, !resetting else { return }
             let point = convert(event.locationInWindow, from: nil)
             let shift = event.modifierFlags.contains(.shift)

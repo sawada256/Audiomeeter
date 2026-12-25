@@ -70,6 +70,8 @@ APPS lists active audio clients of the dedicated VAIO/AUX HAL. Silent/disconnect
 
 Choose the volume-key/custom-shortcut target and dB step in settings. Media-key capture requires Accessibility permission for Audiomeeter. Optional OS volume locking keeps virtual-device volume at 100%; it is independent of mixer faders.
 
+Double-click a fader or knob to return it to its default (0 dB for faders). The time allowed between the two clicks follows macOS; *Settings → Keys & Scrolling → Double-click* changes it to 0.2–0.7 s inside Audiomeeter only.
+
 Configure always-visible/hold-to-show mode, corner and opacity. Select meters/faders for each of ten strips and optional app trims. Volume/mute hotkeys show the mini mixer for about 1.5 seconds after the last operation. Muted strips use an icon and gray styling. Scroll direction is reversible in settings.
 
 ## Recorder and player

@@ -31,6 +31,12 @@ struct KeysPage: View {
                 SettingsToggle(L10n.text("トラックパッドのスクロール方向を反転"), isOn: b.optional(\.reverseTrackpadScroll))
                 SettingsToggle(L10n.text("マウスホイールの方向を反転"), isOn: b.optional(\.reverseMouseScroll))
             }
+            SettingsSection(title: L10n.text("ダブルクリック"), note: L10n.text("フェーダー、つまみ、スライダー、PAD、EQのグラフに効きます。長くすると、ゆっくりしたダブルクリックでも元の値に戻せます。")) {
+                SettingsRow(title: L10n.text("2回のクリックの間隔")) {
+                    VMPicker(L10n.text("2回のクリックの間隔"), selection: b.binding(\.doubleClickSeconds),
+                             options: [(nil, L10n.text("Macの設定に従う（{0} 秒）", [String(format: "%.2f", NSEvent.doubleClickInterval)]))] + [0.2, 0.3, 0.4, 0.5, 0.7].map { (Optional($0), L10n.text("{0} 秒まで", [String(format: "%.1f", $0)])) }, width: 230)
+                }
+            }
             SettingsSection(title: L10n.text("Macの音量キー")) {
                 SettingsToggle(L10n.text("Macの音量キーをフェーダー操作に置き換える"), note: L10n.text("F10のミュート／F11・F12の音量操作を選択した対象に割り当てます。fnで通常のFキーとして送られる場合は、下の個別キー設定を使ってください。"), isOn: b.binding(\.mediaKeysEnabled))
                 SettingsRow(title: L10n.text("音量キーの対象")) { VMPicker(L10n.text("音量キーの対象"), selection: b.binding(\.mediaTarget), options: b.channelOptions, width: 150) }

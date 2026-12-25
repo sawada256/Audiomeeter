@@ -142,6 +142,7 @@ private struct VerticalFaderInteraction: NSViewRepresentable {
         private var grabOffset: CGFloat = 0
         private var fineStart: (y: CGFloat, gain: Float)?
         private var resetting = false
+        private let clicks = ControlClicks()
         override func menu(for event: NSEvent) -> NSMenu? {
             guard learn != nil else { return nil }
             let menu = NSMenu()
@@ -175,7 +176,7 @@ private struct VerticalFaderInteraction: NSViewRepresentable {
         }
         override func mouseDown(with event: NSEvent) {
             fineStart = nil
-            resetting = event.clickCount >= 2
+            resetting = clicks.count(event) >= 2
             if resetting { setGain(0); return }
             let y = y(event), knob = FaderTravel.y(gain, height: bounds.height)
             // Treat the area 26 points above/below the cap's centre as a grab.
@@ -183,7 +184,7 @@ private struct VerticalFaderInteraction: NSViewRepresentable {
             grabOffset = abs(y - knob) <= 26 ? y - knob : 0
             move(event)
         }
-        override func mouseDragged(with event: NSEvent) { if !resetting { move(event) } }
+        override func mouseDragged(with event: NSEvent) { clicks.drag(event); if !resetting { move(event) } }
         override func scrollWheel(with event: NSEvent) {
             guard event.momentumPhase.isEmpty else { return }
             let delta = event.scrollingDeltaY

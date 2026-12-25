@@ -50,14 +50,17 @@ private struct PadSurface: NSViewRepresentable {
     final class Surface: NSView {
         var mode=InputPadMode.colorPan, state=PadState(), skin=VMTheme.skin
         var changed: ((PadState)->Void)?, next:(()->Void)?
+        private var resetting=false
+        private let clicks=ControlClicks()
         override var acceptsFirstResponder:Bool { true }
         override func acceptsFirstMouse(for event:NSEvent?)->Bool { true }
         override func mouseDown(with event:NSEvent) {
             window?.makeKey();window?.makeFirstResponder(self)
-            if event.clickCount==2 { changed?(PadState());return }
+            resetting=clicks.count(event)==2
+            if resetting { changed?(PadState());return }
             move(event)
         }
-        override func mouseDragged(with event:NSEvent) { move(event) }
+        override func mouseDragged(with event:NSEvent) { clicks.drag(event);if !resetting { move(event) } }
         override func rightMouseDown(with event:NSEvent) { next?() }
         private func move(_ event:NSEvent) {
             let p=convert(event.locationInWindow,from:nil)
