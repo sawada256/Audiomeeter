@@ -70,21 +70,37 @@ final class Probe {
         engine.assignOutputDevice(bus: .A1, device: sixteen)
         engine.assignInputDevice(strip: .hardware1, device: two)
         var normal: UInt32 = 0
-        for frames in [nil, 128, 64, 32, nil] as [UInt32?] {
-            engine.setLowLatency(frames: frames)
+        // The last two: with two plugins on the way, first in the next block, then in the same one.
+        let runs: [(frames: UInt32?, plugins: Int, same: Bool)] = [(nil, 0, false), (128, 0, false), (64, 0, false), (32, 0, false), (nil, 0, false), (64, 2, false), (64, 2, true), (32, 2, true)]
+        let gain = FileManager.default.currentDirectoryPath + "/.build/plugin-host/VMTestGain_artefacts/Release/VST3/Audiomeeter Test Gain.vst3"
+        var plain = [UInt32: Double]()
+        for (frames, plugins, same) in runs {
+            engine.setLowLatency(frames: frames); engine.synchronousInserts = same
+            if plugins > 0 && engine.inserts.isEmpty {
+                engine.inserts = [.strip(.hardware1): (0..<plugins).map { _ in
+                    var config = InsertConfig(path: gain, name: "Gain", position: .pre); config.bypassed = true; config.bypassMode = .latency
+                    return try! HostedInsert(config: config, rate: engine.engineSampleRate, block: frames ?? engine.bufferSize)
+                }]
+            }
             engine.rebuildAndStart(devices: manager.devices, preferredRate: nil, preferredFrames: nil, resetPlugins: false)
             if normal == 0 { normal = engine.bufferSize }
             precondition(engine.bufferSize == frames ?? normal, "A1 buffer \(engine.bufferSize)")
             precondition(manager.getDeviceBufferSize(id: two.id) == frames ?? normal, "input buffer \(manager.getDeviceBufferSize(id: two.id))")
+            let slots = engine.inserts.values.flatMap { $0 }
+            for _ in 0..<500 where !slots.allSatisfy(\.isLoaded) { usleep(20_000); slots.forEach { $0.refresh() } }
+            precondition(slots.allSatisfy { $0.isLoaded && $0.synchronous == same })
+            let lateBefore = slots.reduce(0) { $0 + $1.lateBlocks }
             let probe = Probe(source: two.id, sink: sixteen.id)
             probe.start(); usleep(9_000_000); probe.stop()
             let report = engine.diagnostics(resetPeak: true)
-            let input = report.inputs[0], estimate = (input.outside!.total + report.outputs[0].outside!.total + Double(report.outputs[0].latency)) / 48
+            let input = report.inputs[0], estimate = (input.outside!.total + report.outputs[0].outside!.total + Double(engine.nodeLatency(.bus(.A1)))) / 48
             let delays = probe.delays(after: 2).sorted()
             precondition(delays.count >= 25, "only \(delays.count) impulses came back of \(probe.sent.count)")
             let median = delays[delays.count / 2]
-            print(String(format: "%@ %4d frames: measured %.2f ms (%.2f to %.2f), estimated %.2f ms, underruns %d, reserve raised %@, clock %.0f ppm",
-                         frames == nil ? "normal     " : "low latency", engine.bufferSize, median, delays.first!, delays.last!, estimate, input.underruns, input.outside!.raised ? "yes" : "no", input.correctionPPM))
+            print(String(format: "%@ %4d frames: measured %.2f ms (%.2f to %.2f), estimated %.2f ms, underruns %d, reserve raised %@, clock %.0f ppm%@",
+                         frames == nil ? "normal     " : "low latency", engine.bufferSize, median, delays.first!, delays.last!, estimate, input.underruns, input.outside!.raised ? "yes" : "no", input.correctionPPM,
+                         plugins == 0 ? "" : "; \(plugins) plugins in the \(same ? "same" : "next") block, late \(slots.reduce(0) { $0 + $1.lateBlocks } - lateBefore), load \(Int(report.load * 100)) % (peak \(Int(report.cycleMaxMicros)) µs)"))
+            if plugins == 0 { plain[engine.bufferSize] = median } else if same { precondition(abs(median - plain[frames!]!) < 0.4, "plugins in the same block must not add delay") }
             fflush(stdout)
             // The loopback reads what was played at the same device time: no driver latency.
             precondition(abs(median - estimate) < 0.5, "the estimate must match what is measured")

@@ -30,6 +30,16 @@ typedef struct { int32_t pid; float gain; } VMAppClient;
 extern "C" {
 #endif
 void* vmw_open(const char* path,const char* semaphore,int quantum,double rate);
+// Synchronous transport: the caller waits for the worker inside the same block, so the
+// transport adds no delay. Needs macOS 14.4 (vmw_synchronous_available). Change the mode
+// only while nothing is processing, and call vmw_reset afterwards.
+int vmw_synchronous_available(void);
+void vmw_set_synchronous(void* handle,int enabled);
+// Like vmw_process_parts (`parts` may be NULL); gives up waiting at `deadline`
+// (mach_absolute_time) and passes the dry signal on for that block.
+void vmw_process_synchronous(void* handle,float* audio,const float* side,float* parts,int frames,uint64_t deadline);
+// 1 while the results have been too late for about a quarter of a second in a row.
+int vmw_starving(void* handle);
 void vmw_close(void* handle);
 int vmw_ready(void* handle);
 int vmw_fault(void* handle);

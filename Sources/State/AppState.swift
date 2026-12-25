@@ -116,6 +116,8 @@ public final class AppState: ObservableObject {
     @Published var lowLatencyEnabled = false
     /// Buffer of every device while the mode is on; the normal A1 buffer is kept apart.
     @Published var lowLatencyFrames: UInt32 = 64
+    /// In the low-latency mode, wait for the plugins inside the same block.
+    @Published var lowLatencyDirectPlugins = false
     var latencyActivity: NSObjectProtocol?
     public var pluginHostingAvailable: Bool { PluginRuntime.shared.available }
     private var saveWork: DispatchWorkItem?
@@ -951,6 +953,7 @@ public final class AppState: ObservableObject {
         var virtualChannelCount: Int?
         var lowLatency: Bool?
         var lowLatencyFrames: UInt32?
+        var lowLatencyDirectPlugins: Bool?
         var previousSystemOutputUID: String?
         var macroButtons: [MacroButton]?
         var scenes: [MixerScene]?
@@ -989,6 +992,7 @@ public final class AppState: ObservableObject {
         savedConfig.hardwareInputCount = hardwareInputCount; savedConfig.physicalBusCount = physicalBusCount
         savedConfig.virtualChannelCount = virtualChannelCount
         savedConfig.lowLatency = lowLatencyEnabled; savedConfig.lowLatencyFrames = lowLatencyFrames
+        savedConfig.lowLatencyDirectPlugins = lowLatencyDirectPlugins
         savedConfig.macroButtons = macroButtons; savedConfig.scenes = scenes
         savedConfig.previousSystemOutputUID = previousSystemOutputUID
         if let data = try? JSONEncoder().encode(savedConfig) {
@@ -1028,6 +1032,7 @@ public final class AppState: ObservableObject {
         preferredRate = config.rate
         lowLatencyFrames = Self.lowLatencySizes.contains(config.lowLatencyFrames ?? 64) ? config.lowLatencyFrames ?? 64 : 64
         lowLatencyEnabled = config.lowLatency ?? false
+        lowLatencyDirectPlugins = config.lowLatencyDirectPlugins ?? false
         if !isUIPreview { configureLowLatency() }
         meterRefreshRate = [15.0, 30.0, 60.0].contains(config.meterRate ?? 30) ? (config.meterRate ?? 30) : 30
         savedAppTrims = config.appTrims ?? [:]
@@ -1090,7 +1095,7 @@ extension AppState {
         for target in InsertTarget.all {
             for config in insertConfigs[target] ?? [] {
                 do {
-                    restored[target, default: []].append(try HostedInsert(config: config, rate: engine.engineSampleRate, block: engine.bufferSize))
+                    restored[target, default: []].append(try HostedInsert(config: config, rate: engine.engineSampleRate, block: engine.bufferSize, synchronous: engine.synchronousInserts))
                 } catch { audioError = "\(config.name): \(error.localizedDescription)" }
             }
         }
@@ -1107,7 +1112,7 @@ extension AppState {
         do {
             var config = InsertConfig(path: path, name: URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent, position: position)
             config.identifier = identifier
-            let slot = try HostedInsert(config: config, rate: engine.engineSampleRate, block: engine.bufferSize)
+            let slot = try HostedInsert(config: config, rate: engine.engineSampleRate, block: engine.bufferSize, synchronous: engine.synchronousInserts)
             var chains = engine.inserts
             chains[target, default: []].append(slot)
             engine.inserts = chains
@@ -1132,7 +1137,7 @@ extension AppState {
         guard !isShuttingDown, let old = hostedInsert(target, id) else { return }
         old.refresh()
         do {
-            let replacement = try HostedInsert(config: old.config, rate: engine.engineSampleRate, block: engine.bufferSize)
+            let replacement = try HostedInsert(config: old.config, rate: engine.engineSampleRate, block: engine.bufferSize, synchronous: engine.synchronousInserts)
             engine.replaceInsert(old, with: replacement)
             pluginRestartCounts[id, default: 0] += 1
             if showEditor { replacement.showEditor(recoveries: editorRecoveries) }
@@ -1260,7 +1265,8 @@ extension AppState {
                     pluginFaultSince[id] = nil
                     if pluginRestartAttempts[id] != nil && slot.runningSeconds > 60 { pluginRestartAttempts[id] = nil }
                 }
-                if insertStatus[id] != slot.status { insertStatus[id] = slot.status }
+                let status = slot.status.isEmpty && slot.isStarving ? L10n.text("処理が間に合わず、原音を通しています。低遅延時のバッファを大きくしてください。") : slot.status
+                if insertStatus[id] != status { insertStatus[id] = status }
                 if insertSideChannels[id] != slot.sidechainChannels { insertSideChannels[id] = slot.sidechainChannels }
                 let parts = (0..<slot.partCount).map { slot.partName($0) }
                 if insertPartNames[id] != parts { insertPartNames[id] = parts }

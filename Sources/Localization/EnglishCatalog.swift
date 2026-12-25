@@ -512,7 +512,7 @@ enum EnglishCatalog {
     "プラグインと補正": "Plugins and alignment",
     "出力デバイス（A1）": "Output device (A1)",
     "入力からA1までの遅延（推定）": "Delay from input to A1 (estimate)",
-    "ドライバーが申告する値とバッファから計算しています。A1と同じデバイスの入力は、受け渡しがないため最も速くなります。プラグインは1つごとに1ブロック以上増えます。": "Calculated from the buffers and the values the drivers report. An input on the A1 device is fastest, because it needs no hand-over. Each plugin adds at least one block.",
+    "ドライバーが申告する値とバッファから計算しています。A1と同じデバイスの入力は、受け渡しがないため最も速くなります。プラグインは、同じブロックで処理しない限り1つごとに1ブロック増えます。": "Calculated from the buffers and the values the drivers report. An input on the A1 device is fastest, because it needs no hand-over. Each plugin adds one block, unless plugins are processed in the same block.",
     "A1にデバイスを設定し、入力をA1へ送ると表示します。": "Shown once A1 has a device and an input is sent to A1.",
     "途切れを検出したため、受け渡しの余裕を自動で広げた入力があります。": "Dropouts were detected, so the hand-over reserve of some inputs was enlarged automatically.",
     "バッファサイズは16〜4096サンプルで指定してください。": "Choose a buffer size between 16 and 4096 samples.",
@@ -543,5 +543,9 @@ enum EnglishCatalog {
     "しまう": "Minimize",
     "拡大／縮小": "Zoom",
     "クリック: エフェクトを追加": "Click: add an effect",
+    "プラグインを同じブロックで処理": "Process plugins in the same block",
+    "低遅延モード中、プラグインごとに増える1ブロックの遅延をなくします。重いプラグインは処理が間に合わず、原音が混じることがあります。": "In the low-latency mode, removes the block of delay that each plugin adds. A heavy plugin may not finish in time; the unprocessed sound is then heard for that moment.",
+    "macOS 14.4以降で使えます。": "Requires macOS 14.4 or later.",
+    "処理が間に合わず、原音を通しています。低遅延時のバッファを大きくしてください。": "Processing is too late, so the unprocessed sound is passed on. Choose a larger low-latency buffer.",
     ]
 }

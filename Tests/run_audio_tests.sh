@@ -20,7 +20,7 @@ HAL=(-Wno-format-extra-args -framework CoreAudio -framework CoreFoundation -fram
 
 TESTS=(localization desktop-controls media-capture pad-spectrum parametric-eq dsp-review bus-analysis music playback drift resampler-quality driver-trim hal-trim driver-duplex driver-on-demand virtual-device-publisher
        mixer-latency bus-processing bus-routing sidechain-routing part-routing engine-review midi-mapping macro-script hal-duplex)
-TIMED=(regression recorder-lifecycle plugin-worker plugin-load worker-bridge plugin-worker-lifecycle realtime-safety low-latency-hal installed-plugin-soak)
+TIMED=(regression recorder-lifecycle plugin-worker synchronous-inserts plugin-load worker-bridge plugin-worker-lifecycle realtime-safety low-latency-hal installed-plugin-soak)
 
 engine_test() { swiftc "${L10N[@]}" -DVM_AUDIO_TESTS "${SWIFT_FLAGS[@]}" "${ENGINE[@]}" "Tests/$2" -o "$OUT/$1"; }
 
@@ -57,6 +57,8 @@ run_test() {
         # Opt-in: needs the installed drivers and changes the Mac's device list for a few seconds.
         if [ "${VM_TEST_ON_DEMAND_HAL:-0}" = 1 ]; then "$bin" --installed; fi ;;
     plugin-worker) swiftc "${L10N[@]}" "${SWIFT_FLAGS[@]}" $E/AudioTypes.swift $E/LatencyCompensation.swift $E/PluginInserts.swift Tests/PluginWorkerTests.swift -o "$bin"; "$bin" ;;
+    synchronous-inserts) # "$bin --benchmark [plugin.vst3 ...]" prints the time spent in the callback.
+        swiftc "${L10N[@]}" "${SWIFT_FLAGS[@]}" $E/AudioTypes.swift $E/LatencyCompensation.swift $E/PluginInserts.swift Tests/SynchronousInsertTests.swift -o "$bin"; "$bin" ;;
     plugin-load) # Opens small editor windows and checks that they take focus for about a minute; VM_TEST_SKIP_FOCUS=1 leaves the focus checks out.
         swiftc "${L10N[@]}" "${SWIFT_FLAGS[@]}" $E/AudioTypes.swift $E/LatencyCompensation.swift $E/PluginInserts.swift $E/PluginCatalog.swift Tests/PluginLoadTests.swift -o "$bin"; "$bin" ;;
     worker-bridge) clang -O2 -I Native/Realtime/include Tests/WorkerBridgeTests.c -o "$bin"; "$bin" ;;

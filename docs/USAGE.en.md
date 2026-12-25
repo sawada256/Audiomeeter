@@ -58,6 +58,8 @@ Switch it with "Low latency" in the top bar or under Settings → Audio. It shor
 
 The page estimates the delay, split into input device, handover, plugins and compensation, and output device (A1). Measured through two linked virtual devices at 48 kHz, the round trip was 53.7 ms in normal mode with 512 samples, and 5.3 ms at 64 and 3.3 ms at 32 samples in low-latency mode. Real hardware adds its own conversion time. An input on the A1 device needs no handover and is fastest; each VST3 adds at least one block. If audio drops out, choose the next larger buffer. The handover reserve also grows by itself when a dropout is detected.
 
+"Process plugins in the same block" removes the block of delay that each plugin adds in low-latency mode; the plugin's own latency remains. The mixer waits for the results within the block, so the render times of all plugins add up. A plugin that has not finished after 60% of the block passes the unprocessed sound for that block. If this happens often, choose the next larger low-latency buffer. Requires macOS 14.4 or later; off by default.
+
 ### Compensation
 
 Output-bus alignment delays faster buses to match the slowest plugin path. Disable it for independent low-latency monitoring. Plugin latency is shown in samples and milliseconds. Automatic device recovery and launch at login are configurable. The engine stops before the Mac sleeps; after wake it re-reads the device list, rebuilds every input and output stream and resets the plugins' internal buffers. "Restart Audio Engine" performs the same rebuild and also relaunches the plugin worker processes, matching an app relaunch.

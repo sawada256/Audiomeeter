@@ -114,6 +114,15 @@ public final class AudiomeeterEngine {
         lowLatencyFrames = frames.map { min(4096, max(16, $0)) }
         setOption(.lowLatency, lowLatencyFrames != nil)
     }
+    /// Inserts are rendered inside the block they belong to instead of the one after it. The
+    /// callback waits for them, so their render time counts against its deadline. Applies to
+    /// slots created from now on and, for the others, with the next `rebuildAndStart`.
+    var synchronousInserts = false
+    /// Share of a block the callback may spend until the last insert has answered. The rest
+    /// is for the mixer's own work and for a late start of the callback.
+    private static let insertBudget = 0.6
+    // Render callback only: when the inserts of this cycle must have answered.
+    private var insertDeadline: UInt64 = 0
     /// Buffer sizes found on the devices before the mode shortened them. The size is a
     /// setting of this process only, so nothing is left behind when the app quits.
     private var normalBuffers: [AudioObjectID: UInt32] = [:]
@@ -276,7 +285,7 @@ public final class AudiomeeterEngine {
             let mainDelay = align ? max(0, sourceLatency - latency) : 0
             let sideDelay = !feedback && source != nil ? max(0, latency - sourceLatency) : 0
             let wantsParts = slot.sendsParts
-            slot.insert.process(buffer, sidechain: source, upstreamLatency: 0, frames: frames, mainDelaySamples: mainDelay, sideDelaySamples: sideDelay, wantParts: wantsParts)
+            slot.insert.process(buffer, sidechain: source, upstreamLatency: 0, frames: frames, mainDelaySamples: mainDelay, sideDelaySamples: sideDelay, wantParts: wantsParts, deadline: insertDeadline)
             latency += mainDelay
             latency += slot.insert.latency
             if wantsParts {
@@ -663,6 +672,7 @@ public final class AudiomeeterEngine {
             for slot in slots { slot.retry() }
         }
         for slot in slots {
+            slot.setSynchronous(synchronousInserts)
             if resetPlugins && !relaunchPlugins { slot.requestPluginReset() }
             slot.armLatenessGrace(seconds: 5)
         }
@@ -984,6 +994,7 @@ public final class AudiomeeterEngine {
             if let outputData { StereoAudioBufferIO.clear(outputData) }
             return
         }
+        insertDeadline = cycleStart + UInt64(Self.insertBudget * Double(clampedFrames) / max(1, engineSampleRate) * 1e9 * Double(timebase.denom) / Double(max(1, timebase.numer)))
 
         renderSequence &+= 1; vm_counter_store(heartbeat, renderSequence)
         // Load the chain snapshot after publishing the heartbeat (see reclaimRetiredChains).

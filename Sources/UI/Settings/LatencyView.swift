@@ -12,6 +12,11 @@ struct LowLatencySection: View {
                 VMSegmented(L10n.text("低遅延時のバッファ"), selection: Binding(get: { appState.lowLatencyFrames }, set: { appState.setLowLatency(appState.lowLatencyEnabled, frames: $0) }),
                             options: appState.availableLowLatencySizes.map { ($0, "\($0)") }).frame(width: 220)
             }
+            SettingsToggle(L10n.text("プラグインを同じブロックで処理"), note: HostedInsert.synchronousAvailable
+                           ? L10n.text("低遅延モード中、プラグインごとに増える1ブロックの遅延をなくします。重いプラグインは処理が間に合わず、原音が混じることがあります。")
+                           : L10n.text("macOS 14.4以降で使えます。"),
+                           isOn: Binding(get: { appState.lowLatencyDirectPlugins }, set: { appState.setDirectPlugins($0) }))
+                .disabled(!HostedInsert.synchronousAvailable)
         }.disabled(locked)
         LatencyBreakdown(appState: appState)
     }
@@ -30,7 +35,7 @@ private struct LatencyBreakdown: View {
          Part(title: L10n.text("出力デバイス（A1）"), colour: VMTheme.ledAActive, value: \.outputDevice)]
     }
     var body: some View {
-        SettingsSection(title: L10n.text("入力からA1までの遅延（推定）"), note: L10n.text("ドライバーが申告する値とバッファから計算しています。A1と同じデバイスの入力は、受け渡しがないため最も速くなります。プラグインは1つごとに1ブロック以上増えます。")) {
+        SettingsSection(title: L10n.text("入力からA1までの遅延（推定）"), note: L10n.text("ドライバーが申告する値とバッファから計算しています。A1と同じデバイスの入力は、受け渡しがないため最も速くなります。プラグインは、同じブロックで処理しない限り1つごとに1ブロック増えます。")) {
             if paths.isEmpty {
                 Text(L10n.text("A1にデバイスを設定し、入力をA1へ送ると表示します。")).font(VMTheme.fontBody).foregroundStyle(VMTheme.textSecondary)
             } else {

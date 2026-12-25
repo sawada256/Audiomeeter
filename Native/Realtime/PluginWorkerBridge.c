@@ -8,6 +8,8 @@
 #include <semaphore.h>
 #include <stdatomic.h>
 #include <math.h>
+#include <mach/mach_time.h>
+#include <os/os_sync_wait_on_address.h>
 
 typedef struct {
     VMWorkerShared* shared;
@@ -16,6 +18,7 @@ typedef struct {
     uint32_t quantum, offset, wet, fault, misses, missLimit;
     // Blocks during which a missed deadline is counted but cannot fault (host-local).
     uint32_t grace;
+    uint32_t synchronous, starved; // starved: late blocks in a row, whatever the reason
     uint64_t sequence, dryPosition;
     float input[VMW_FRAMES*2], side[VMW_FRAMES*2], output[VMW_FRAMES*2];
     // Para-out parts, read out in step with `output`. Heap, not inline: four
@@ -49,7 +52,7 @@ void vmw_close(void* handle) {
 int vmw_ready(void* handle) { VMWorkerProxy* p=handle;return p ? (int)__atomic_load_n(&p->shared->ready,__ATOMIC_ACQUIRE) : 2; }
 int vmw_fault(void* handle) { VMWorkerProxy* p=handle;return p ? (int)__atomic_load_n(&p->fault,__ATOMIC_ACQUIRE) : 1; }
 void vmw_set_fault(void* handle,int fault) { VMWorkerProxy* p=handle;if(p)__atomic_store_n(&p->fault,(uint32_t)fault,__ATOMIC_RELEASE); }
-int vmw_latency(void* handle) { VMWorkerProxy* p=handle;return p ? p->quantum+(int)__atomic_load_n(&p->shared->latency,__ATOMIC_ACQUIRE) : 0; }
+int vmw_latency(void* handle) { VMWorkerProxy* p=handle;return p ? (p->synchronous?0:(int)p->quantum)+(int)__atomic_load_n(&p->shared->latency,__ATOMIC_ACQUIRE) : 0; }
 int vmw_side_channels(void* handle) { VMWorkerProxy* p=handle;return p ? (int)__atomic_load_n(&p->shared->sideChannels,__ATOMIC_ACQUIRE) : 0; }
 uint64_t vmw_late(void* handle) { VMWorkerProxy* p=handle;return p ? atomic_load(&p->late) : 0; }
 uint64_t vmw_editor(void* handle) { VMWorkerProxy* p=handle;return p ? __atomic_add_fetch(&p->shared->editorCommand,1,__ATOMIC_RELEASE) : 0; }
@@ -61,7 +64,7 @@ static void vmw_restart(VMWorkerProxy* p,uint64_t clearFrames) {
     const uint64_t dryCapacity=VMW_MAX_LATENCY+VMW_FRAMES+1;
     if(clearFrames>dryCapacity)clearFrames=dryCapacity;
     p->sequence=((p->sequence+VMW_PACKETS-1)/VMW_PACKETS)*VMW_PACKETS+VMW_PACKETS;
-    p->offset=0;p->wet=0;p->dryPosition=0;p->misses=0;
+    p->offset=0;p->wet=0;p->dryPosition=0;p->misses=0;__atomic_store_n(&p->starved,0,__ATOMIC_RELAXED);
     // After restart the first `delay` reads come from the end of the dry ring.
     memset(p->dry+(dryCapacity-clearFrames)*2,0,clearFrames*2*sizeof(float));
     for(int i=0;i<VMW_PACKETS;++i) {
@@ -159,13 +162,91 @@ void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,
             uint32_t state=__atomic_load_n(&packet->state,__ATOMIC_ACQUIRE);
             if(state==3) { __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);state=0; }
             if(state==0&&vmw_ready(p)==1&&!vmw_fault(p)) {
-                packet->sequence=p->sequence;
+                packet->sequence=p->sequence;packet->frames=p->quantum;
                 memcpy(packet->input,p->input,p->quantum*2*sizeof(float));
                 memcpy(packet->side,p->side,p->quantum*2*sizeof(float));
                 __atomic_store_n(&packet->state,1,__ATOMIC_RELEASE);sem_post(p->wake);
             }
             ++p->sequence;p->offset=0;
         }
+    }
+}
+int vmw_synchronous_available(void) { if(__builtin_available(macOS 14.4,*)) return 1; return 0; }
+void vmw_set_synchronous(void* handle,int enabled) {
+    VMWorkerProxy* p=handle;if(!p)return;
+    p->synchronous=enabled&&vmw_synchronous_available();
+    __atomic_store_n(&p->shared->synchronous,p->synchronous,__ATOMIC_RELEASE);
+}
+int vmw_starving(void* handle) { VMWorkerProxy* p=handle;return p&&__atomic_load_n(&p->starved,__ATOMIC_RELAXED)>=p->missLimit; }
+// Sleeps until the worker marks the packet complete. The kernel compares the value before
+// it sleeps, so a packet that completes in between is never missed.
+static int vmw_await(uint32_t* state,uint64_t deadline) {
+    for(;;) {
+        const uint32_t seen=__atomic_load_n(state,__ATOMIC_ACQUIRE);
+        if(seen==3) return 1;
+        if(mach_absolute_time()>=deadline) return 0;
+        if(__builtin_available(macOS 14.4,*))
+            os_sync_wait_on_address_with_deadline(state,seen,sizeof(*state),OS_SYNC_WAIT_ON_ADDRESS_SHARED,OS_CLOCK_MACH_ABSOLUTE_TIME,deadline);
+        else return 0;
+    }
+}
+// Submits each block and waits for it, so only the plugin's own latency remains. A result
+// that misses the deadline costs one dry block; the worker still renders it, which keeps the
+// plugin's history complete. The deadline is shared by all inserts of a callback, so one
+// that hangs cannot take the whole mix down with it.
+void vmw_process_synchronous(void* handle,float* audio,const float* side,float* parts,int frames,uint64_t deadline) {
+    VMWorkerProxy* p=handle;
+    if(!p||frames<=0) { if(parts&&frames>0) memset(parts,0,(size_t)VMW_MAX_PARTS*(size_t)frames*2*sizeof(float)); return; }
+    const uint64_t dryCapacity=VMW_MAX_LATENCY+VMW_FRAMES+1;
+    uint32_t delay=__atomic_load_n(&p->shared->latency,__ATOMIC_ACQUIRE);
+    if(delay>VMW_MAX_LATENCY) { vmw_set_fault(p,4);delay=VMW_MAX_LATENCY; }
+    int count;
+    for(int frame=0;frame<frames;frame+=count) {
+        count=frames-frame; if(count>(int)p->quantum) count=(int)p->quantum;
+        const size_t samples=(size_t)count*2;
+        float* chunk=audio+(size_t)frame*2;
+        vmw_copy_finite(p->input,chunk,samples);
+        VMWorkerPacket* packet=&p->shared->packets[p->sequence%VMW_PACKETS];
+        int wet=0;
+        if(vmw_ready(p)==1&&!vmw_fault(p)) {
+            uint32_t state=__atomic_load_n(&packet->state,__ATOMIC_ACQUIRE);
+            if(state==3) { __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);state=0; }
+            const int inTime=mach_absolute_time()<deadline;
+            if(state==0) {
+                packet->sequence=p->sequence;packet->frames=(uint32_t)count;
+                memcpy(packet->input,p->input,samples*sizeof(float));
+                // Sanitised like the main input: a NaN would poison the plugin's filters for good.
+                if(side) vmw_copy_finite(packet->side,side+(size_t)frame*2,samples);
+                else memset(packet->side,0,samples*sizeof(float));
+                __atomic_store_n(&packet->state,1,__ATOMIC_RELEASE);sem_post(p->wake);
+                wet=vmw_await(&packet->state,deadline);
+            }
+            if(wet) { p->misses=0;__atomic_store_n(&p->starved,0,__ATOMIC_RELAXED); }
+            else {
+                atomic_fetch_add(&p->late,1);
+                __atomic_store_n(&p->starved,p->starved+1,__ATOMIC_RELAXED);
+                // Only a worker that was given time is to blame; another insert may have used it up.
+                if(!p->grace&&inTime&&++p->misses>=p->missLimit) vmw_set_fault(p,3);
+            }
+            if(p->grace) --p->grace;
+        }
+        // The input is stored before the delayed dry signal is read: the delay may be zero.
+        for(int i=0;i<count;++i) {
+            const uint64_t at=(p->dryPosition+(uint64_t)i)%dryCapacity;
+            p->dry[at*2]=p->input[i*2];p->dry[at*2+1]=p->input[i*2+1];
+        }
+        if(wet) vmw_copy_finite(chunk,packet->output,samples);
+        else for(int i=0;i<count;++i) {
+            const uint64_t at=(p->dryPosition+(uint64_t)i+dryCapacity-delay)%dryCapacity;
+            chunk[i*2]=p->dry[at*2];chunk[i*2+1]=p->dry[at*2+1];
+        }
+        if(parts) for(int part=0;part<VMW_MAX_PARTS;++part) {
+            float* target=parts+((size_t)part*(size_t)frames+(size_t)frame)*2;
+            if(wet) vmw_copy_finite(target,packet->parts+(size_t)part*samples,samples);
+            else memset(target,0,samples*sizeof(float));
+        }
+        if(wet) __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);
+        p->dryPosition+=(uint64_t)count;++p->sequence;
     }
 }
 void vmw_process(void* handle,float* audio,const float* side,int frames) {

@@ -172,6 +172,19 @@ final class HostedInsert {
     private var faultMessage: String?
     private var rate: Double = 48000
     private var block: UInt32 = 256
+    /// The mixer waits for this worker inside the same block, so the transport adds no delay.
+    /// Change it only while nothing is processing (stopped IO, or a slot not yet published).
+    private(set) var synchronous = false
+    static var synchronousAvailable: Bool { vmw_synchronous_available() != 0 }
+    func setSynchronous(_ value: Bool) {
+        let value = value && Self.synchronousAvailable
+        guard value != synchronous else { return }
+        synchronous = value
+        if let handle { vmw_set_synchronous(handle, value ? 1 : 0) }
+        reset()
+    }
+    /// Delay of the hand-over to the worker, on top of the plugin's own latency.
+    private var transportLatency: Int { synchronous ? 0 : Int(block) }
     private var snapshotToken: UInt64 = 0
     private var editorToken: UInt64 = 0
     private var editorRequested: Date?
@@ -193,8 +206,9 @@ final class HostedInsert {
         if let handle { editorToken = vmw_editor(handle); editorRequested = Date() }
     }
 
-    init(config: InsertConfig, rate: Double, block: UInt32) throws {
+    init(config: InsertConfig, rate: Double, block: UInt32, synchronous: Bool = false) throws {
         self.config = config
+        self.synchronous = synchronous && Self.synchronousAvailable
         sideBuffer.initialize(repeating: 0, count: 8192)
         partBuffer.initialize(repeating: 0, count: Int(VMW_MAX_PARTS) * 8192)
         // Every stored property is initialized by now, so a throw releases `self` and
@@ -213,6 +227,7 @@ final class HostedInsert {
         handle = vmw_open(directory.appendingPathComponent("audio").path, semaphore, Int32(block), rate)
         guard handle != nil else { throw AudioConfigurationError.message(L10n.text("プラグインIPCを作成できませんでした。")) }
         vmw_seed_latency(handle, Int32(config.savedLatency ?? 0))
+        vmw_set_synchronous(handle, synchronous ? 1 : 0)
         // The slot stays in the chain with its latency and settings, says why, and can be reloaded.
         if let problem = PluginBundle.problem(config.path) { faultMessage = problem; vmw_set_fault(handle, 1); applyBypass(); applyMIDIRoute(); return }
         let settings: [String: Any] = ["path": config.path, "identifier": config.identifier ?? "", "state": config.state,
@@ -264,7 +279,7 @@ final class HostedInsert {
         }
     }
     var workerProcessID: Int32? { worker?.processIdentifier }
-    var latency: Int { handle == nil ? Int(block) : max(Int(block), Int(vmw_latency(handle))) }
+    var latency: Int { handle == nil ? transportLatency : max(transportLatency, Int(vmw_latency(handle))) }
     var sidechainChannels: Int { handle == nil ? 0 : Int(vmw_side_channels(handle)) }
     /// Para-out buses this plugin publishes; 0 for an ordinary effect.
     var partCount: Int { handle == nil ? 0 : Int(vmw_part_count(handle)) }
@@ -293,10 +308,12 @@ final class HostedInsert {
     var status: String {
         if let faultMessage { return faultMessage }
         guard handle != nil else { return L10n.text("ワーカーを起動できませんでした") }
-        if vmw_fault(handle) == 4 { return L10n.text("プラグインの遅延が対応範囲を超えています（{0}サンプル）", [String(vmw_latency(handle) - Int32(block))]) }
+        if vmw_fault(handle) == 4 { return L10n.text("プラグインの遅延が対応範囲を超えています（{0}サンプル）", [String(Int(vmw_latency(handle)) - transportLatency)]) }
         if vmw_fault(handle) != 0 { return L10n.text("処理が間に合いません。遅延を保ってバイパス中") }
         return vmw_ready(handle) == 0 ? loadNote ?? L10n.text("読込中…") : ""
     }
+    /// The plugin runs, but its results keep arriving after the block they belong to.
+    var isStarving: Bool { handle != nil && vmw_starving(handle) != 0 && faultCode == 0 && isLoaded }
     /// Modification stamp of the last metadata.json parsed. The worker rewrites it only on
     /// snapshots, so re-reading and re-parsing a possibly large plugin state every second
     /// (this runs once per second per insert) is skipped while it is unchanged.
@@ -334,7 +351,7 @@ final class HostedInsert {
             } else if ready == 0 { checkSlowLoad(handle) }
         }
         if vmw_fault(handle) != 0, let worker, worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
-        config.savedLatency = max(0, latency - Int(block))
+        config.savedLatency = max(0, latency - transportLatency)
     }
     private func checkSlowLoad(_ handle: UnsafeMutableRawPointer) {
         let elapsed = Date().timeIntervalSince(started)
@@ -376,7 +393,7 @@ final class HostedInsert {
     /// the running mixer replaces the whole slot instead (AudiomeeterEngine.replaceInsert).
     func retry() { refresh(); dispose(); do { try launch(rate: rate, block: block) } catch { faultMessage = error.localizedDescription }; reset() }
     func reset() { if let handle { vmw_reset(handle) }; sideDelay.reset(); mainDelay.reset(); vm_counter_store(alignmentCounter, 0); idle = false; partsWanted = false }
-    func process(_ buffer: UnsafeMutablePointer<Float>, sidechain: UnsafeMutablePointer<Float>?, upstreamLatency: Int, frames: Int, mainDelaySamples: Int = 0, sideDelaySamples: Int? = nil, wantParts: Bool = false) {
+    func process(_ buffer: UnsafeMutablePointer<Float>, sidechain: UnsafeMutablePointer<Float>?, upstreamLatency: Int, frames: Int, mainDelaySamples: Int = 0, sideDelaySamples: Int? = nil, wantParts: Bool = false, deadline: UInt64 = 0) {
         guard let handle else { partsWanted = false; return }
         partsWanted = wantParts && frames * 2 * Int(VMW_MAX_PARTS) <= Int(VMW_MAX_PARTS) * 8192
         if idle {
@@ -389,7 +406,8 @@ final class HostedInsert {
         sideDelay.process(sideBuffer, frames: frames, delay: sideDelaySamples ?? upstreamLatency)
         mainDelay.process(buffer, frames: frames, delay: mainDelaySamples)
         vm_counter_store(alignmentCounter, UInt64(max(0, mainDelaySamples)))
-        if partsWanted { vmw_process_parts(handle, buffer, sideBuffer, partBuffer, Int32(frames)) }
+        if synchronous { vmw_process_synchronous(handle, buffer, sideBuffer, partsWanted ? partBuffer : nil, Int32(frames), deadline) }
+        else if partsWanted { vmw_process_parts(handle, buffer, sideBuffer, partBuffer, Int32(frames)) }
         else { vmw_process(handle, buffer, sideBuffer, Int32(frames)) }
     }
     /// `recoveries` > 0 when this worker replaces one whose editor never acknowledged

@@ -27,6 +27,7 @@ extension AppState {
     /// Passes the settings on. The engine applies them when its streams are next built.
     func configureLowLatency() {
         engine.setLowLatency(frames: lowLatencyEnabled ? lowLatencyFrames : nil)
+        engine.synchronousInserts = lowLatencyEnabled && lowLatencyDirectPlugins
         if lowLatencyEnabled, latencyActivity == nil {
             // Keeps macOS from coalescing timers and lowering clocks behind the short deadlines.
             latencyActivity = ProcessInfo.processInfo.beginActivity(options: [.latencyCritical, .userInitiatedAllowingIdleSystemSleep], reason: "Low-latency audio")
@@ -47,6 +48,17 @@ extension AppState {
         guard rebuild else { return }
         configureLowLatency()
         rebuildAudioEngine(reason: enabled ? "low latency \(frames)" : "low latency off")
+    }
+
+    func setDirectPlugins(_ enabled: Bool) {
+        guard enabled != lowLatencyDirectPlugins, !isStartingAudio else { return }
+        guard !recorderPlayer.isRecording else { audioError = L10n.text("録音中はオーディオ設定を変更できません。"); return }
+        lowLatencyDirectPlugins = enabled
+        guard !isUIPreview else { return }
+        saveSettings()
+        guard lowLatencyEnabled else { return }
+        configureLowLatency()
+        rebuildAudioEngine(reason: enabled ? "plugins in the same block" : "plugins in the next block")
     }
 
     /// Every input in use, on its way to A1.

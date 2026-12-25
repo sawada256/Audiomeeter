@@ -12,6 +12,7 @@
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
 #include <thread>
+#include <os/os_sync_wait_on_address.h>
 using namespace juce;
 extern "C" {
 void* vm_juce_create_named(const char*,const char*,double,int,char*,int);
@@ -187,7 +188,8 @@ public:
             // history so it does not splice pre-gap audio onto the new stream.
             const uint64_t reset=__atomic_load_n(&shared->resetCommand,__ATOMIC_ACQUIRE);
             if(reset!=resetSeen) { resetSeen=reset; vm_juce_reset(plugin); }
-            memcpy(next->output,next->input,shared->quantum*2*sizeof(float));
+            const int frames=jlimit(1,(int)shared->quantum,(int)next->frames);
+            memcpy(next->output,next->input,(size_t)frames*2*sizeof(float));
             const uint64_t begin=mach_absolute_time();
             // Parameter changes from MIDI learn, applied before the block they affect.
             uint32_t write=__atomic_load_n(&shared->parameterWrite,__ATOMIC_ACQUIRE), read=__atomic_load_n(&shared->parameterRead,__ATOMIC_RELAXED);
@@ -197,12 +199,16 @@ public:
             write=__atomic_load_n(&shared->midiWrite,__ATOMIC_ACQUIRE); read=__atomic_load_n(&shared->midiRead,__ATOMIC_RELAXED);
             for(;read!=write&&midiCount<VMW_MIDI_EVENTS;++read) midiScratch[midiCount++]=shared->midi[read%VMW_MIDI_EVENTS];
             __atomic_store_n(&shared->midiRead,read,__ATOMIC_RELEASE);
-            vm_juce_process_ex(plugin,next->output,next->side,shared->quantum,midiScratch,midiCount,(int)__atomic_load_n(&shared->bypass,__ATOMIC_ACQUIRE),
+            vm_juce_process_ex(plugin,next->output,next->side,frames,midiScratch,midiCount,(int)__atomic_load_n(&shared->bypass,__ATOMIC_ACQUIRE),
                                next->parts,(int)__atomic_load_n(&shared->partCount,__ATOMIC_ACQUIRE));
             __atomic_store_n(&shared->renderMicros,(uint32_t)((mach_absolute_time()-begin)*base.numer/jmax(1u,base.denom)/1000),__ATOMIC_RELEASE);
             int latency=vm_juce_latency(plugin);
             __atomic_store_n(&shared->latency,(uint32_t)jmax(0,latency),__ATOMIC_RELEASE);
             __atomic_store_n(&next->state,3,__ATOMIC_RELEASE);
+            // The mixer's callback is waiting for this very packet.
+            if(__atomic_load_n(&shared->synchronous,__ATOMIC_ACQUIRE)) {
+                if(__builtin_available(macOS 14.4,*)) os_sync_wake_by_address_any(&next->state,sizeof(next->state),OS_SYNC_WAKE_BY_ADDRESS_SHARED);
+            }
         }
     }
     // Last metadata written. While the editor is open the state is captured every 2 s;

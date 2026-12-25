@@ -11,12 +11,12 @@
 #define VMW_MAX_PARTS 4
 #define VMW_PART_NAME 32
 // Bumped when the shared layout changes: a stale worker binary must not attach.
-#define VMW_MAGIC UINT64_C(0x564d57524b303034)
+#define VMW_MAGIC UINT64_C(0x564d57524b303035)
 // Atomic accesses use Clang __atomic builtins in both C and C++ (same ABI).
 typedef struct {
     uint64_t sequence;
     uint32_t state; // 0 free, 1 submitted, 2 processing, 3 complete
-    uint32_t reserved;
+    uint32_t frames; // frames in this packet: the quantum, or fewer in the synchronous mode
     float input[VMW_FRAMES*2];
     float side[VMW_FRAMES*2];
     float output[VMW_FRAMES*2];
@@ -33,6 +33,7 @@ typedef struct {
     char partNames[VMW_MAX_PARTS][VMW_PART_NAME];
     uint64_t editorCommand, snapshotCommand, snapshotAck, editorAck;
     uint64_t resetCommand;       // host -> worker: clear the plugin's internal buffers before the next block
+    uint32_t synchronous;        // host -> worker: the host waits for each packet, wake it when done
     uint32_t bypass;             // host -> worker: 1 = latency-preserving (soft) bypass
     uint32_t hasBypassParameter; // worker -> host: plugin exposes a VST3 bypass parameter
     uint32_t renderMicros;       // worker -> host: last processing time
