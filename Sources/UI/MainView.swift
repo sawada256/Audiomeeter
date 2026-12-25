@@ -9,6 +9,7 @@ public struct MainView: View {
     @AppStorage("showRecorderDeck") private var showRecorder = true
     @AppStorage("vuStrip") private var showsVU = true
     @ObservedObject private var dialogs = DialogCenter.shared
+    @ObservedObject private var keyboard = KeyboardFocus.shared
 
     public init() {}
 
@@ -22,7 +23,8 @@ public struct MainView: View {
                 console
                 statusBar
             }.accessibilityHidden(!dialogs.stack.isEmpty)
-            DialogOverlay(appState: appState)
+            .focusEffectDisabled(!keyboard.isVisible || !dialogs.stack.isEmpty || appState.audioError != nil)
+            DialogOverlay(appState: appState).focusEffectDisabled(!keyboard.isVisible)
         }
         // Text, colours and AppKit-drawn controls are all rebuilt; open dialogs live in
         // DialogCenter and stay open.
