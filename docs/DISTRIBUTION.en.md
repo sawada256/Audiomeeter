@@ -6,16 +6,16 @@ Attach all of these to the same GitHub Release of the public repository; they ar
 
 | Asset | Purpose |
 |---|---|
-| `Audiomeeter-App-1.2.1-16-arm64-LOCAL-UNSIGNED.pkg` | App, plugin host and notices |
-| `Audiomeeter-Drivers-1.2.1-16-arm64-LOCAL-UNSIGNED.pkg` | Six HALs: VAIO/AUX/B1/B2, and AUX2/B3 for the expansion |
-| `Audiomeeter-Source-1.2.1-16.tar.gz` | Matching source, modified HAL, pinned JUCE, install scripts/docs |
-| `release-manifest-1.2.1-16-arm64-LOCAL-UNSIGNED.json` | Source revision and SHA-256 hashes |
+| `Audiomeeter-App-1.2.2-17-arm64-LOCAL-UNSIGNED.pkg` | App, plugin host and notices |
+| `Audiomeeter-Drivers-1.2.2-17-arm64-LOCAL-UNSIGNED.pkg` | Six HALs: VAIO/AUX/B1/B2, and AUX2/B3 for the expansion |
+| `Audiomeeter-Source-1.2.2-17.tar.gz` | Matching source, modified HAL, pinned JUCE, install scripts/docs |
+| `release-manifest-1.2.2-17-arm64-LOCAL-UNSIGNED.json` | Source revision and SHA-256 hashes |
 
 Do not substitute GitHub's automatic Source code archives for the corresponding-source artifact. Binary recipients need access to matching source. If the repository is ever made private, corresponding source is still provided separately to people who already received binaries.
 
 ## Release body template
 
-> Audiomeeter 1.2.1 build 16 — test build / 試験版
+> Audiomeeter 1.2.2 build 17 — test build / 試験版
 > Apple Silicon / macOS 14+ only. Not notarized; installer packages unsigned. / 未公証・パッケージ署名なし。
 > Install App, then Drivers if virtual routing is needed. Quit audio apps first; driver installation restarts Core Audio. / 本体→必要ならドライバの順。事前に音声アプリを終了。
 > See Installation / User guide / Known issues in both languages. Corresponding source and SHA-256 manifest are attached. / 日英導入・操作・既知の課題を参照。対応ソースとハッシュ同梱。
