@@ -7,7 +7,7 @@ import AppKit
 ///   --show eq|limiter|meters|inserts|picker|apps|order|settings:<page>|guide|macros|routing|diagnostics
 ///   --layout 5,5,3                hardware inputs, A buses, virtual pairs
 ///   --demo                        sample levels and names instead of silence
-///   --devices                     sample outputs: stereo, 8 and 18 channels, one unplugged, one unused
+///   --devices                     sample outputs: stereo, 8 and 18 channels, one unplugged, one unused; two insert chains on
 ///   --moving                      with --demo: levels that change with every frame, to measure the cost of drawing
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
 ///   --check-eq                    drags, adds, deletes and undoes EQ points with real events, then quits
@@ -51,6 +51,8 @@ import AppKit
         for (bus, index) in [(BusID.A1, 0), (.A2, 1), (.A3, 2), (.B1, 3)] { state.buses[bus]?.deviceUID = devices[index].uid; state.buses[bus]?.deviceName = devices[index].name; state.buses[bus]?.channelOffset = 0 }
         state.buses[.A2]?.leftChannel = 4; state.buses[.A2]?.rightChannel = 4; state.buses[.A2]?.mode = .mono
         state.buses[.A3]?.leftChannel = 16; state.buses[.A3]?.rightChannel = 17
+        state.insertConfigs[.bus(.A2)] = [InsertConfig(path: "", name: "Sample plugin", position: .pre), InsertConfig(path: "", name: "Post", position: .post)]
+        for bus in [BusID.A1, .A2] where !state.insertChainIsEnabled(.bus(bus)) { state.insertChainEnabled[bus.rawValue] = true }
         state.buses[.A4]?.deviceUID = nil; state.buses[.A4]?.deviceName = nil
         state.buses[.A5]?.deviceUID = "unplugged"; state.buses[.A5]?.deviceName = "USB DAC"
     }

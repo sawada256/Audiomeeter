@@ -174,7 +174,10 @@ struct BusStripView: View {
                         .frame(width: max(0, viewport.size.width - 4)).padding(.horizontal, 2)
                     }.frame(width: viewport.size.width).clipped()
                 }.frame(height: hasPost ? 64 : 52)
-            }.background(VMTheme.grooveDark.opacity(0.6), in: VMTheme.shape).overlay(VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1))
+            }.background { // The border too: drawn on top, it hid the lit edge of the INSERT key.
+                VMTheme.shape.fill(VMTheme.grooveDark.opacity(0.6))
+                VMTheme.shape.strokeBorder(VMTheme.panelBorder, lineWidth: 1)
+            }
             if !hasPost { faderBoundary }
         }.frame(height: 86, alignment: .top)
     }
