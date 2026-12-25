@@ -45,7 +45,7 @@ extension AppState {
                 self.audioError = L10n.text("AUX2 / B3のデバイスがmacOSに現れませんでした。Macを再起動してからもう一度お試しください。")
             }
         }
-        if grows { widenWindow() }
+        fitWindow(grows: grows)
     }
 
     /// Called whenever the device list changed.
@@ -60,14 +60,11 @@ extension AppState {
         refreshExpansionState()
     }
 
-    /// Makes room for new channels, as far as the screen allows.
-    private func widenWindow() {
+    /// Makes room for new channels, as far as the screen allows, and gives it back.
+    private func fitWindow(grows: Bool) {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && $0.styleMask.contains(.resizable) && $0.frame.width >= 1000 }), !window.styleMask.contains(.fullScreen), let screen = window.screen?.visibleFrame else { return }
         let needed = MixerLayout.minimumWidth(strips: layout.strips.count, buses: layout.buses.count, compact: false)
-        guard window.frame.width < needed else { return }
-        var frame = window.frame
-        frame.size.width = min(screen.width, needed)
-        frame.origin.x = max(screen.minX, min(frame.origin.x, screen.maxX - frame.width))
-        window.setFrame(frame, display: true, animate: true)
+        let frame = layoutWindowFrame.adjusted(window.frame, needed: needed, grows: grows, screen: screen)
+        if frame != window.frame { window.setFrame(frame, display: true, animate: true) }
     }
 }

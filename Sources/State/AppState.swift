@@ -158,6 +158,7 @@ public final class AppState: ObservableObject {
     @Published var automaticPluginRestart = true
     @Published var pluginsRestInSilence = true
     private var deviceChoices = DeviceChoices()
+    var layoutWindowFrame = LayoutWindowFrame()
     @Published var insertHasBypassParameter: [UUID: Bool] = [:]
     var pluginRestartCounts: [UUID: Int] = [:]
     private var pluginFaultSince: [UUID: Date] = [:]

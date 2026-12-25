@@ -257,10 +257,10 @@ private struct ChannelsPage: View {
                 }
                 Rectangle().fill(VMTheme.panelBorder).frame(height: 1)
                 SettingsRow(title: L10n.text("ハードウェア入力")) {
-                    VMSegmented(L10n.text("ハードウェア入力"), selection: Binding(get: { appState.hardwareInputCount }, set: { appState.setLayout(hardwareInputs: $0, physicalBuses: appState.physicalBusCount) }), options: (3...5).map { ($0, "\($0)") }).frame(width: 180)
+                    VMSegmented(L10n.text("ハードウェア入力"), selection: Binding(get: { appState.hardwareInputCount }, set: { appState.applyLayout(ChannelLayout(hardwareInputs: $0, physicalBuses: appState.physicalBusCount, virtualChannels: appState.virtualChannelCount)) }), options: (3...5).map { ($0, "\($0)") }).frame(width: 180)
                 }
                 SettingsRow(title: L10n.text("物理出力バス")) {
-                    VMSegmented(L10n.text("物理出力バス"), selection: Binding(get: { appState.physicalBusCount }, set: { appState.setLayout(hardwareInputs: appState.hardwareInputCount, physicalBuses: $0) }), options: (3...5).map { ($0, "A1–A\($0)") }).frame(width: 220)
+                    VMSegmented(L10n.text("物理出力バス"), selection: Binding(get: { appState.physicalBusCount }, set: { appState.applyLayout(ChannelLayout(hardwareInputs: appState.hardwareInputCount, physicalBuses: $0, virtualChannels: appState.virtualChannelCount)) }), options: (3...5).map { ($0, "A1–A\($0)") }).frame(width: 220)
                 }
                 SettingsRow(title: L10n.text("仮想入出力"), note: L10n.text("3組にすると、仮想入力AUX2と仮想出力B3が増えます。")) {
                     VMSegmented(L10n.text("仮想入出力"), selection: Binding(get: { appState.virtualChannelCount }, set: { appState.setVirtualChannels($0) }), options: (2...3).map { ($0, L10n.text("{0}組", [String($0)])) }).frame(width: 180)

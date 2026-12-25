@@ -11,6 +11,7 @@ import AppKit
 ///   --moving                      with --demo: levels that change with every frame, to measure the cost of drawing
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
 ///   --check-eq                    drags, adds, deletes and undoes EQ points with real events, then quits
+///   --check-layout                adds and removes channels and prints the window's frame, then quits
 ///   --settle 1000                 with --check-dialogs: milliseconds between steps, for a busy Mac
 ///   --snapshot file.png           writes the window (no screen-recording permission) and quits
 @MainActor enum UIPreview {
@@ -35,6 +36,7 @@ import AppKit
         }
         if ProcessInfo.processInfo.arguments.contains("--check-dialogs") { Task { await checkDialogs(window) }; return }
         if ProcessInfo.processInfo.arguments.contains("--check-eq") { Task { await checkEQ(window) }; return }
+        if ProcessInfo.processInfo.arguments.contains("--check-layout") { Task { await checkLayout(window) }; return }
         guard let path = value("--snapshot") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (value("--wait").flatMap(Double.init) ?? 1.5)) {
             write(target, to: path)
@@ -91,6 +93,18 @@ import AppKit
         }
         for window in NSApp.windows { if let content = window.contentView, let match = search(content) { return match } }
         return nil
+    }
+    private static func checkLayout(_ window: NSWindow) async {
+        let state = AppState.shared, start = window.frame
+        var failures = 0
+        let five = ChannelLayout(), seven = ChannelLayout(hardwareInputs: 5, physicalBuses: 5), eight = ChannelLayout(hardwareInputs: 5, physicalBuses: 5, virtualChannels: 3)
+        state.applyLayout(five); try? await Task.sleep(nanoseconds: 300_000_000)
+        for (name, steps) in [("expanded and back", [eight, five]), ("in steps", [seven, eight, seven, five]), ("one channel at a time", [ChannelLayout(hardwareInputs: 4), ChannelLayout(hardwareInputs: 5, physicalBuses: 4), eight, ChannelLayout(hardwareInputs: 3, physicalBuses: 5), five])] {
+            for step in steps { state.applyLayout(step); try? await Task.sleep(nanoseconds: 300_000_000); print("    \(step.strips.count) + \(step.buses.count):", window.frame) }
+            if window.frame != start { failures += 1 }
+            print(window.frame == start ? "ok  " : "FAIL", name)
+        }
+        exit(failures == 0 ? 0 : 1)
     }
     private static func checkEQ(_ window: NSWindow) async {
         let state = AppState.shared
