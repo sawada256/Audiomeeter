@@ -298,6 +298,10 @@ final class HostedInsert {
     }
     var lateBlocks: UInt64 { handle == nil ? 0 : vmw_late(handle) }
     var renderMicros: Double { handle == nil ? 0 : Double(vmw_render_micros(handle)) }
+    /// Input and output have been silent for so long that the plugin is only run now and then.
+    var isResting: Bool { handle != nil && vmw_resting(handle) != 0 && faultCode == 0 }
+    /// Lets all plugins rest in silence, after this long. Reverbs and echoes that report their length get that on top.
+    static func setRestsInSilence(_ enabled: Bool) { vmw_set_rest_seconds(enabled ? 10 : 0) }
     var hasBypassParameter: Bool { handle != nil && vmw_has_bypass_parameter(handle) != 0 }
     /// Fault reason from the transport: 0 none, 1 load failure, 2 crash, 3 late/timeout, 4 bad latency.
     var faultCode: Int { handle == nil ? 1 : Int(vmw_fault(handle)) }
@@ -317,13 +321,15 @@ final class HostedInsert {
     /// Modification stamp of the last metadata.json parsed. The worker rewrites it only on
     /// snapshots, so re-reading and re-parsing a possibly large plugin state every second
     /// (this runs once per second per insert) is skipped while it is unchanged.
-    private var metadataStamp: (Date, Int)?
+    private var metadataStamp: MetadataStamp?
+    private struct MetadataStamp: Equatable { var seconds: Int, nanoseconds: Int, size: off_t, node: ino_t }
     func refresh() {
         guard let handle else { return }
         let metadataURL = directory.appendingPathComponent("metadata.json")
-        let attributes = try? FileManager.default.attributesOfItem(atPath: metadataURL.path)
-        let stamp = (attributes?[.modificationDate] as? Date).map { ($0, (attributes?[.size] as? Int) ?? 0) }
-        if stamp == nil || metadataStamp == nil || stamp! != metadataStamp!,
+        var file = stat()
+        let found = stat(metadataURL.path, &file) == 0
+        let stamp = found ? MetadataStamp(seconds: file.st_mtimespec.tv_sec, nanoseconds: file.st_mtimespec.tv_nsec, size: file.st_size, node: file.st_ino) : nil
+        if stamp == nil || stamp != metadataStamp,
            let data = try? Data(contentsOf: metadataURL),
            let metadata = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             metadataStamp = stamp

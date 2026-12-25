@@ -366,6 +366,12 @@ int vm_juce_side_channels(void* p) {
     auto& instance=*static_cast<Plugin*>(p)->instance;
     return instance.getTotalNumInputChannels()-instance.getMainBusNumInputChannels();
 }
+// Frames the plugin goes on sounding after its input ends; UINT32_MAX if it never stops.
+uint32_t vm_juce_tail(void* p) {
+    auto& plugin = *static_cast<Plugin*>(p);
+    const double frames = plugin.instance->getTailLengthSeconds() * plugin.instance->getSampleRate();
+    return frames >= 0 && frames < 4.0e9 ? (uint32_t)frames : UINT32_MAX; // Also for NaN.
+}
 int vm_juce_latency(void* p) { return static_cast<Plugin*>(p)->instance->getLatencySamples(); }
 // The worker's timer runs in the common run loop modes, so it also fires inside a nested
 // loop (a plugin's modal alert or file dialog, a menu). Deleting the editor there can

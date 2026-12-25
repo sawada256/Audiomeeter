@@ -19,6 +19,10 @@ typedef struct {
     // Blocks during which a missed deadline is counted but cannot fault (host-local).
     uint32_t grace;
     uint32_t synchronous, starved; // starved: late blocks in a row, whatever the reason
+    double rate;
+    uint64_t quiet;    // Frames of silence, in and out, up to now.
+    uint32_t skipped;  // The last quantum was kept from the resting worker.
+    uint32_t resting, bypassSeen;
     uint64_t sequence, dryPosition;
     float input[VMW_FRAMES*2], side[VMW_FRAMES*2], output[VMW_FRAMES*2];
     // Para-out parts, read out in step with `output`. Heap, not inline: four
@@ -39,7 +43,7 @@ void* vmw_open(const char* path, const char* semaphore, int quantum, double rate
     (void)mlock(p->shared,sizeof(VMWorkerShared));
     p->wake=sem_open(semaphore,O_CREAT|O_EXCL,0600,0);
     if (p->wake==SEM_FAILED) { munmap(p->shared,sizeof(VMWorkerShared)); close(p->fd); free(p); return NULL; }
-    p->quantum=quantum; p->missLimit=(uint32_t)fmax(8,ceil(rate*.25/quantum));
+    p->quantum=quantum; p->rate=rate; p->missLimit=(uint32_t)fmax(8,ceil(rate*.25/quantum));
     p->dry=calloc((VMW_MAX_LATENCY+VMW_FRAMES+1)*2,sizeof(float));
     p->partOutput=calloc((size_t)VMW_MAX_PARTS*VMW_FRAMES*2,sizeof(float));
     if (!p->dry||!p->partOutput) { sem_close(p->wake); munmap(p->shared,sizeof(VMWorkerShared));close(p->fd);free(p->dry);free(p->partOutput);free(p);return NULL; }
@@ -60,11 +64,39 @@ uint64_t vmw_editor_ack(void* handle) { VMWorkerProxy* p=handle;return p ? __ato
 uint64_t vmw_snapshot(void* handle) { VMWorkerProxy* p=handle;return p ? __atomic_add_fetch(&p->shared->snapshotCommand,1,__ATOMIC_RELEASE) : 0; }
 void vmw_plugin_reset(void* handle) { VMWorkerProxy* p=handle;if(p)__atomic_add_fetch(&p->shared->resetCommand,1,__ATOMIC_RELEASE); }
 uint64_t vmw_snapshot_ack(void* handle) { VMWorkerProxy* p=handle;return p ? __atomic_load_n(&p->shared->snapshotAck,__ATOMIC_ACQUIRE) : 0; }
+static double restSeconds; // Atomic.
+void vmw_set_rest_seconds(double seconds) { double value=seconds>0?seconds:0;__atomic_store(&restSeconds,&value,__ATOMIC_RELAXED); }
+int vmw_resting(void* handle) { VMWorkerProxy* p=handle;return p?(int)__atomic_load_n(&p->resting,__ATOMIC_RELAXED):0; }
+static inline int vmw_exceeds(const float* samples,size_t count,float limit) {
+    int loud=0;
+    for(size_t i=0;i<count;++i) loud|=(samples[i]>limit)|(samples[i]<-limit);
+    return loud;
+}
+// Whether the quantum just collected can be kept from the worker. Its output is known then:
+// silence went in, and nothing has come out for longer than the plugin says it sounds.
+static int vmw_rests(VMWorkerProxy* p) {
+    double seconds;__atomic_load(&restSeconds,&seconds,__ATOMIC_RELAXED);
+    const uint32_t tail=__atomic_load_n(&p->shared->tailFrames,__ATOMIC_ACQUIRE);
+    const uint32_t bypass=__atomic_load_n(&p->shared->bypass,__ATOMIC_ACQUIRE);
+    const int changed=bypass!=p->bypassSeen;p->bypassSeen=bypass;
+    if(seconds<=0||tail==UINT32_MAX||changed||vmw_ready(p)!=1||vmw_fault(p)
+       ||__atomic_load_n(&p->shared->editorVisible,__ATOMIC_ACQUIRE)
+       ||__atomic_load_n(&p->shared->midiWrite,__ATOMIC_ACQUIRE)!=__atomic_load_n(&p->shared->midiRead,__ATOMIC_ACQUIRE)
+       ||__atomic_load_n(&p->shared->parameterWrite,__ATOMIC_ACQUIRE)!=__atomic_load_n(&p->shared->parameterRead,__ATOMIC_ACQUIRE)
+       ||vmw_exceeds(p->input,(size_t)p->quantum*2,1e-7f)||vmw_exceeds(p->side,(size_t)p->quantum*2,1e-7f)) p->quiet=0;
+    else p->quiet+=p->quantum;
+    const int resting=(double)p->quiet>seconds*p->rate+(double)tail+(double)__atomic_load_n(&p->shared->latency,__ATOMIC_ACQUIRE);
+    __atomic_store_n(&p->resting,(uint32_t)resting,__ATOMIC_RELAXED);
+    // One block a second still goes through: it keeps the worker's memory and the plugin's
+    // own clock alive, and shows whether the plugin has started to sound by itself.
+    const uint64_t interval=(uint64_t)fmax(1,p->rate/p->quantum);
+    return resting&&p->sequence%interval!=0;
+}
 static void vmw_restart(VMWorkerProxy* p,uint64_t clearFrames) {
     const uint64_t dryCapacity=VMW_MAX_LATENCY+VMW_FRAMES+1;
     if(clearFrames>dryCapacity)clearFrames=dryCapacity;
     p->sequence=((p->sequence+VMW_PACKETS-1)/VMW_PACKETS)*VMW_PACKETS+VMW_PACKETS;
-    p->offset=0;p->wet=0;p->dryPosition=0;p->misses=0;__atomic_store_n(&p->starved,0,__ATOMIC_RELAXED);
+    p->offset=0;p->wet=0;p->dryPosition=0;p->misses=0;p->quiet=0;p->skipped=0;__atomic_store_n(&p->resting,0,__ATOMIC_RELAXED);__atomic_store_n(&p->starved,0,__ATOMIC_RELAXED);
     // After restart the first `delay` reads come from the end of the dry ring.
     memset(p->dry+(dryCapacity-clearFrames)*2,0,clearFrames*2*sizeof(float));
     for(int i=0;i<VMW_PACKETS;++i) {
@@ -120,10 +152,16 @@ void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,
             if(p->dryPosition>=p->quantum) {
                 uint64_t expected=p->sequence-1;
                 VMWorkerPacket* packet=&p->shared->packets[expected%VMW_PACKETS];
-                if(!vmw_fault(p)&&__atomic_load_n(&packet->state,__ATOMIC_ACQUIRE)==3&&packet->sequence==expected) {
+                if(p->skipped&&!vmw_fault(p)) {
+                    memset(p->output,0,p->quantum*2*sizeof(float));
+                    if(parts) memset(p->partOutput,0,(size_t)VMW_MAX_PARTS*p->quantum*2*sizeof(float));
+                    p->wet=1;p->misses=0;
+                } else if(!vmw_fault(p)&&__atomic_load_n(&packet->state,__ATOMIC_ACQUIRE)==3&&packet->sequence==expected) {
                     memcpy(p->output,packet->output,p->quantum*2*sizeof(float));
                     if(parts) memcpy(p->partOutput,packet->parts,(size_t)VMW_MAX_PARTS*p->quantum*2*sizeof(float));
                     __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);p->wet=1;p->misses=0;
+                    if(p->quiet&&(vmw_exceeds(p->output,(size_t)p->quantum*2,1e-6f)
+                       ||(parts&&vmw_exceeds(p->partOutput,(size_t)vmw_part_count(p)*p->quantum*2,1e-6f)))) p->quiet=0;
                 } else if(vmw_ready(p)==1&&!vmw_fault(p)) {
                     atomic_fetch_add(&p->late,1);
                     if(!p->grace&&++p->misses>=p->missLimit) vmw_set_fault(p,3);
@@ -158,10 +196,11 @@ void vmw_process_parts(void* handle,float* audio,const float* side,float* parts,
         }
         p->dryPosition+=run; p->offset+=(uint32_t)run; frame+=(int)run;
         if(p->offset==p->quantum) {
+            p->skipped=(uint32_t)vmw_rests(p);
             VMWorkerPacket* packet=&p->shared->packets[p->sequence%VMW_PACKETS];
             uint32_t state=__atomic_load_n(&packet->state,__ATOMIC_ACQUIRE);
             if(state==3) { __atomic_store_n(&packet->state,0,__ATOMIC_RELEASE);state=0; }
-            if(state==0&&vmw_ready(p)==1&&!vmw_fault(p)) {
+            if(!p->skipped&&state==0&&vmw_ready(p)==1&&!vmw_fault(p)) {
                 packet->sequence=p->sequence;packet->frames=p->quantum;
                 memcpy(packet->input,p->input,p->quantum*2*sizeof(float));
                 memcpy(packet->side,p->side,p->quantum*2*sizeof(float));

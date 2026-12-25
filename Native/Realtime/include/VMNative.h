@@ -40,6 +40,12 @@ void vmw_set_synchronous(void* handle,int enabled);
 void vmw_process_synchronous(void* handle,float* audio,const float* side,float* parts,int frames,uint64_t deadline);
 // 1 while the results have been too late for about a quarter of a second in a row.
 int vmw_starving(void* handle);
+// Lets plugins rest in silence, for all workers: once input and output have been silent for
+// `seconds` plus the plugin's own tail, only about one block a second is handed to the worker.
+// A signal, MIDI, a parameter or an open plugin window ends the rest with that very block.
+// 0 turns it off. Not used by the synchronous transport.
+void vmw_set_rest_seconds(double seconds);
+int vmw_resting(void* handle);
 void vmw_close(void* handle);
 int vmw_ready(void* handle);
 int vmw_fault(void* handle);

@@ -11,7 +11,7 @@
 #define VMW_MAX_PARTS 4
 #define VMW_PART_NAME 32
 // Bumped when the shared layout changes: a stale worker binary must not attach.
-#define VMW_MAGIC UINT64_C(0x564d57524b303035)
+#define VMW_MAGIC UINT64_C(0x564d57524b303036)
 // Atomic accesses use Clang __atomic builtins in both C and C++ (same ABI).
 typedef struct {
     uint64_t sequence;
@@ -39,6 +39,8 @@ typedef struct {
     uint32_t renderMicros;       // worker -> host: last processing time
     uint32_t touchedSerial;      // worker -> host: increments when the plugin UI changes a parameter
     uint32_t touchedParameter;
+    uint32_t tailFrames;         // worker -> host: how long the plugin sounds after its input; UINT32_MAX = endless
+    uint32_t editorVisible;      // worker -> host: the plugin's window is open
     uint32_t midiWrite, midiRead; // SPSC: host MIDI thread -> worker render thread
     uint32_t midi[VMW_MIDI_EVENTS]; // status | data1 << 8 | data2 << 16
     uint32_t parameterWrite, parameterRead; // SPSC: host main thread -> worker render thread

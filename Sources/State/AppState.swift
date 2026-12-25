@@ -153,11 +153,13 @@ public final class AppState: ObservableObject {
     /// behaviour before this setting existed.
     @Published var chainBypassMode = InsertBypassMode.full
     @Published var automaticPluginRestart = true
+    @Published var pluginsRestInSilence = true
     @Published var insertHasBypassParameter: [UUID: Bool] = [:]
     var pluginRestartCounts: [UUID: Int] = [:]
     private var pluginFaultSince: [UUID: Date] = [:]
     private var pluginRestartAttempts: [UUID: Int] = [:]
     func setDefaultBypassMode(_ mode: InsertBypassMode) { defaultBypassMode = mode; saveSettings() }
+    func setPluginsRestInSilence(_ enabled: Bool) { pluginsRestInSilence = enabled; HostedInsert.setRestsInSilence(enabled); saveSettings() }
     func setAutomaticPluginRestart(_ enabled: Bool) { automaticPluginRestart = enabled; saveSettings() }
 
     // Configurable layout: 3 to 5 physical input strips and A buses, 2 or 3 virtual pairs
@@ -940,6 +942,7 @@ public final class AppState: ObservableObject {
         var defaultBypassMode: InsertBypassMode?
         var chainBypassMode: InsertBypassMode?
         var automaticPluginRestart: Bool?
+        var pluginsRestInSilence: Bool?
         var hardwareInputCount: Int?
         var physicalBusCount: Int?
         var virtualChannelCount: Int?
@@ -981,6 +984,7 @@ public final class AppState: ObservableObject {
         savedConfig.desktopControls = desktopControls; savedConfig.insertChainEnabled = insertChainEnabled
         savedConfig.midiMappings = midiMappings; savedConfig.midiEnabled = midiEnabled
         savedConfig.defaultBypassMode = defaultBypassMode; savedConfig.chainBypassMode = chainBypassMode; savedConfig.automaticPluginRestart = automaticPluginRestart
+        savedConfig.pluginsRestInSilence = pluginsRestInSilence
         savedConfig.hardwareInputCount = hardwareInputCount; savedConfig.physicalBusCount = physicalBusCount
         savedConfig.virtualChannelCount = virtualChannelCount
         savedConfig.lowLatency = lowLatencyEnabled; savedConfig.lowLatencyFrames = lowLatencyFrames
@@ -1006,6 +1010,7 @@ public final class AppState: ObservableObject {
         defaultBypassMode = config.defaultBypassMode ?? .latency
         chainBypassMode = config.chainBypassMode ?? .full
         automaticPluginRestart = config.automaticPluginRestart ?? true
+        pluginsRestInSilence = config.pluginsRestInSilence ?? true
         let savedLayout = ChannelLayout(hardwareInputs: config.hardwareInputCount, physicalBuses: config.physicalBusCount, virtualChannels: config.virtualChannelCount)
         hardwareInputCount = savedLayout.hardwareInputs; physicalBusCount = savedLayout.physicalBuses; virtualChannelCount = savedLayout.virtualChannels
         macroButtons = Array((config.macroButtons ?? []).prefix(64))
@@ -1082,6 +1087,7 @@ extension AppState {
 
     private func restoreInserts() {
         HostedInsert.removeStaleWorkerFiles()
+        HostedInsert.setRestsInSilence(pluginsRestInSilence)
         guard pluginHostingAvailable else { return }
         var restored = engine.inserts
         for target in InsertTarget.all {

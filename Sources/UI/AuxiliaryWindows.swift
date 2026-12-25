@@ -164,7 +164,7 @@ struct DiagnosticsView: View {
                     HStack {
                         Text("\(plugin.target) · \(plugin.name)").frame(width: 220, alignment: .leading).lineLimit(1)
                         Text(ms(plugin.latency)).frame(width: 150, alignment: .leading)
-                        Text(String(format: "%.0f µs", plugin.renderMicros)).frame(width: 70, alignment: .trailing)
+                        Text(plugin.resting ? L10n.text("休止中") : String(format: "%.0f µs", plugin.renderMicros)).frame(width: 70, alignment: .trailing)
                         Text(L10n.text("遅延 {0}", [String(plugin.lateBlocks)])).frame(width: 80, alignment: .trailing).foregroundStyle(plugin.lateBlocks > 0 ? VMTheme.warning : VMTheme.textSecondary)
                         Text(L10n.text("再起動 {0}", [String(plugin.restarts)])).frame(width: 80, alignment: .trailing)
                         Text(plugin.status).foregroundStyle(VMTheme.warning).lineLimit(1)

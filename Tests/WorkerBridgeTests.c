@@ -155,6 +155,95 @@ static void compare_with_reference(int quantum, int maxFrames, int steps, int bi
     close_proxy_at(1, a); close_proxy_at(2, b);
 }
 
+// Fake worker with an echo (240 ms, fading), so its output outlives its input. Returns the blocks rendered.
+#define ECHO 11520
+typedef struct { float line[ECHO*2]; size_t at; int hum; } Echo;
+static int render_echo(VMWorkerProxy* p, Echo* echo) {
+    int rendered = 0;
+    for (;;) {
+        VMWorkerPacket* next = NULL;
+        for (int i = 0; i < VMW_PACKETS; ++i) {
+            VMWorkerPacket* packet = &p->shared->packets[i];
+            if (__atomic_load_n(&packet->state, __ATOMIC_ACQUIRE) == 1 && (!next || packet->sequence < next->sequence)) next = packet;
+        }
+        if (!next) break;
+        for (uint32_t s = 0; s < p->quantum*2; ++s) {
+            next->output[s] = next->input[s] + echo->line[echo->at] + next->side[s]*.5f + (echo->hum ? .01f : 0);
+            echo->line[echo->at] = next->output[s]*.4f;
+            if (++echo->at == ECHO*2) echo->at = 0;
+        }
+        __atomic_store_n(&p->shared->midiRead, p->shared->midiWrite, __ATOMIC_RELEASE);
+        __atomic_store_n(&p->shared->parameterRead, p->shared->parameterWrite, __ATOMIC_RELEASE);
+        __atomic_store_n(&next->state, 3, __ATOMIC_RELEASE); ++rendered;
+    }
+    return rendered;
+}
+// Runs `blocks` of silence and returns how many of them the worker had to render.
+static int idle(VMWorkerProxy* p, Echo* echo, int blocks) {
+    int rendered = 0;
+    for (int i = 0; i < blocks; ++i) { float audio[512] = {0}; vmw_process(p, audio, NULL, 256); rendered += render_echo(p, echo); }
+    return rendered;
+}
+static void rest_in_silence(void) {
+    // Bursts with silences between them that are longer and shorter than the rest needs.
+    // The sound must equal that of a worker which never rests.
+    VMWorkerProxy* p = open_proxy_at(1, 256); VMWorkerProxy* reference = open_proxy_at(2, 256);
+    Echo* a = calloc(1, sizeof *a); Echo* b = calloc(1, sizeof *b);
+    vmw_seed_latency(p, 100); vmw_seed_latency(reference, 100);
+    int rendered = 0, always = 0, loud = 0; float worst = 0;
+    for (int step = 0; step < 24; ++step) {
+        const int burst = 1 + (int)(next() % 20), pause = step % 3 == 0 ? 100 : 4000 + (int)(next() % 700);
+        for (int block = 0; block < burst + pause; ++block) {
+            // Never past the end of a quantum: the worker needs its turn before the result is read.
+            int frames = 1 + (int)(next() % 256); if (frames > (int)(256 - p->offset)) frames = (int)(256 - p->offset);
+            float x[512], y[512], side[512];
+            for (int i = 0; i < frames*2; ++i) {
+                x[i] = y[i] = block < burst && step % 4 ? (float)((int)(next() % 2001) - 1000)/1000.f : 0;
+                side[i] = block < burst && step % 4 == 0 ? .5f : 0;
+            }
+            vmw_set_rest_seconds(1); vmw_process(p, x, side, frames); rendered += render_echo(p, a);
+            vmw_set_rest_seconds(0); vmw_process(reference, y, side, frames); always += render_echo(reference, b);
+            for (int i = 0; i < frames*2; ++i) { worst = fmaxf(worst, fabsf(x[i] - y[i])); loud |= fabsf(y[i]) > .5f; }
+        }
+    }
+    assert(loud && worst < 1e-5f);
+    printf("Resting plugin: %d of %d blocks rendered, difference %.1e, %d late\n", rendered, always, worst, (int)vmw_late(p));
+    assert(rendered < always*2/3 && vmw_late(p) == 0 && vmw_fault(p) == 0);
+    close_proxy_at(2, reference); free(b);
+
+    vmw_set_rest_seconds(1); // 188 blocks; a kept-alive block every 187.
+    memset(a, 0, sizeof *a); vmw_reset(p);
+    assert(idle(p, a, 180) == 180 && !vmw_resting(p));
+    idle(p, a, 200); assert(vmw_resting(p));
+    assert(idle(p, a, 1870) == 10);
+    // Everything that needs the plugin ends the rest with the next block.
+    assert(vmw_midi_push(p, 0x90)); assert(idle(p, a, 20) == 20 && !vmw_resting(p));
+    idle(p, a, 200); assert(vmw_resting(p));
+    assert(vmw_parameter_push(p, 0, .5f)); assert(idle(p, a, 20) == 20);
+    idle(p, a, 200); assert(vmw_resting(p));
+    vmw_set_soft_bypass(p, 1); assert(idle(p, a, 20) == 20);
+    idle(p, a, 200); assert(vmw_resting(p));
+    __atomic_store_n(&p->shared->editorVisible, 1, __ATOMIC_RELEASE); assert(idle(p, a, 500) == 500);
+    __atomic_store_n(&p->shared->editorVisible, 0, __ATOMIC_RELEASE);
+    idle(p, a, 200); assert(vmw_resting(p));
+    // A plugin that starts to sound by itself is noticed by the kept-alive block.
+    a->hum = 1; idle(p, a, 200); assert(!vmw_resting(p) && idle(p, a, 500) == 500); a->hum = 0;
+    memset(a, 0, sizeof *a); idle(p, a, 250); assert(vmw_resting(p));
+    vmw_reset(p); assert(!vmw_resting(p) && idle(p, a, 180) == 180);
+    // Its own tail comes on top; an endless one never rests.
+    __atomic_store_n(&p->shared->tailFrames, 48000, __ATOMIC_RELEASE); vmw_reset(p); assert(idle(p, a, 370) == 370);
+    idle(p, a, 20); assert(vmw_resting(p));
+    __atomic_store_n(&p->shared->tailFrames, UINT32_MAX, __ATOMIC_RELEASE); assert(idle(p, a, 1000) == 1000);
+    __atomic_store_n(&p->shared->tailFrames, 0, __ATOMIC_RELEASE); idle(p, a, 200); assert(vmw_resting(p));
+    vmw_set_rest_seconds(0); assert(idle(p, a, 500) == 500 && vmw_late(p) == 0);
+    // A crash during the rest falls back to the dry signal like any other.
+    vmw_set_rest_seconds(1); idle(p, a, 250); assert(vmw_resting(p)); vmw_set_fault(p, 2);
+    float audio[512]; for (int block = 0; block < 4; ++block) { for (int i = 0; i < 512; ++i) audio[i] = .3f; vmw_process(p, audio, NULL, 256); }
+    assert(audio[511] == .3f);
+    vmw_set_rest_seconds(0); close_proxy_at(1, p); free(a);
+    puts("Rest ends with a signal, sidechain, MIDI, parameter, bypass, editor, own sound, reset or crash");
+}
+
 int main(void) {
     // Non-finite sidechain samples must not reach the plugin (they would poison its state);
     // the main input has always been sanitised the same way.
@@ -179,6 +268,8 @@ int main(void) {
     compare_with_reference(4096, 9000, 300, 1);
     compare_with_reference(1, 7, 20000, 0);
     puts("Block-wise transport matches the frame-by-frame reference bit for bit");
+
+    rest_in_silence();
 
     // Transport cost with para-out parts, for the record.
     p = open_proxy(512);

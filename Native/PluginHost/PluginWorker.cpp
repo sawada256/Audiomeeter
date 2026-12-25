@@ -32,6 +32,7 @@ const char* vm_juce_name(void*);
 const char* vm_juce_state(void*);
 void vm_juce_restore(void*,const char*);
 int vm_juce_latency(void*);
+uint32_t vm_juce_tail(void*);
 int vm_juce_side_channels(void*);
 int vm_juce_editor_visible(void*);
 void vm_juce_process_ex(void*,float*,const float*,int,const uint32_t*,int,int,float*,int);
@@ -60,6 +61,7 @@ class PluginWorker final : public JUCEApplication, private Timer {
     // hidden while the plugin is still handling the close is not deleted under it.
     static constexpr int editorReleaseTicks=3;
     int editorHiddenTicks=0;
+    int tailTicks=0;
     // Plugin DSP runs against the mixer's block deadline, so schedule it like an
     // audio IO thread. The kernel demotes it if it exceeds the declared budget.
     static void makeRealtime(double sampleRate,uint32_t quantum) {
@@ -162,6 +164,7 @@ public:
             __atomic_add_fetch(&target->touchedSerial,1,__ATOMIC_RELEASE);
         },shared);
         parameterList.replaceWithText(String::fromUTF8(vm_juce_parameters(plugin)));
+        __atomic_store_n(&shared->tailFrames,vm_juce_tail(plugin),__ATOMIC_RELEASE);
         // A restored state is not read back here. Some plugins apply it asynchronously and
         // still report their defaults now, which would replace the saved settings with them.
         saveState(state.isEmpty());
@@ -237,6 +240,9 @@ public:
         }
         auto snapshot=__atomic_load_n(&shared->snapshotCommand,__ATOMIC_ACQUIRE);
         const bool visible=vm_juce_editor_visible(plugin);
+        // The mixer lets a silent plugin rest, but not while its window shows what it does.
+        __atomic_store_n(&shared->editorVisible,(uint32_t)(visible?1:0),__ATOMIC_RELEASE);
+        if(++tailTicks>=10) { tailTicks=0;__atomic_store_n(&shared->tailFrames,vm_juce_tail(plugin),__ATOMIC_RELEASE); }
         if(editorWasVisible && !visible) vm_return_focus_to_parent((int)getppid());
         if(snapshot!=snapshotSeen || (visible && ++snapshots>=20) || (editorWasVisible && !visible)) {
             snapshots=0;saveState();snapshotSeen=snapshot;

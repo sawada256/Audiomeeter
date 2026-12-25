@@ -220,7 +220,7 @@ extension AppState {
         report.plugins = InsertTarget.all.flatMap { target in
             (engine.inserts[target] ?? []).map {
                 EngineDiagnostics.Plugin(id: $0.config.id, target: target.name, name: $0.config.name, latency: $0.latency, lateBlocks: $0.lateBlocks,
-                                         renderMicros: $0.renderMicros, restarts: pluginRestartCounts[$0.config.id] ?? 0, status: $0.status)
+                                         renderMicros: $0.renderMicros, resting: $0.isResting, restarts: pluginRestartCounts[$0.config.id] ?? 0, status: $0.status)
             }
         }
         return report

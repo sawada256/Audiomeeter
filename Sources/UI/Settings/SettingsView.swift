@@ -409,6 +409,10 @@ private struct PluginsPage: View {
                     VMPicker(L10n.text("INSERT見出しでチェーン全体をOFFにしたとき"), selection: Binding(get: { appState.chainBypassMode }, set: appState.setChainBypassMode), options: modes, width: 190)
                 }
             }
+            SettingsSection(title: L10n.text("省電力")) {
+                SettingsToggle(L10n.text("無音のプラグインを休ませる"), note: L10n.text("入力も出力も10秒以上無音なら、処理を1秒に1回程度に減らします。音・MIDI・パラメータの変更が届くか編集画面を開くと、すぐ元に戻ります。残響の長さや遅延補正は変わりません。低遅延モードの「同じブロックで処理」では休ませません。"),
+                               isOn: Binding(get: { appState.pluginsRestInSilence }, set: appState.setPluginsRestInSilence))
+            }
             SettingsSection(title: L10n.text("安定性")) {
                 SettingsToggle(L10n.text("停止・遅延したプラグインを自動で再起動（続けて3回まで）"), isOn: Binding(get: { appState.automaticPluginRestart }, set: appState.setAutomaticPluginRestart))
             }

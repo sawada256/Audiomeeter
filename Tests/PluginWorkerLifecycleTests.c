@@ -100,6 +100,25 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 300 && vmw_snapshot_ack(live.handle) < token; ++i) usleep(10000);
     assert(stat(metadataPath, &after) == 0 && after.st_ino != before.st_ino && "changed state must be written");
     puts("Snapshots write metadata only when the plugin state changed");
+    // Resting in silence with the real worker: the first block with a signal is processed, nothing is late.
+    vmw_set_rest_seconds(0.3);
+    const uint64_t late = vmw_late(live.handle);
+    for (int block = 0; block < 300; ++block) { memset(audio, 0, sizeof audio); vmw_process(live.handle, audio, NULL, 256); usleep(5333); }
+    assert(vmw_resting(live.handle) && "a silent plugin must rest");
+    assert(vmw_parameter_push(live.handle, 0, 0.5f));
+    for (int block = 0; block < 2; ++block) { memset(audio, 0, sizeof audio); vmw_process(live.handle, audio, NULL, 256); usleep(5333); }
+    assert(!vmw_resting(live.handle));
+    for (int block = 0; block < 200; ++block) { memset(audio, 0, sizeof audio); vmw_process(live.handle, audio, NULL, 256); usleep(5333); }
+    assert(vmw_resting(live.handle));
+    for (int i = 0; i < 512; ++i) audio[i] = 0.5f;
+    vmw_process(live.handle, audio, NULL, 256); usleep(5333);
+    assert(audio[0] == 0 && !vmw_resting(live.handle));
+    for (int i = 0; i < 512; ++i) audio[i] = 0.5f;
+    vmw_process(live.handle, audio, NULL, 256);
+    assert(audio[0] == 0.25f && audio[511] == 0.25f && "the block that ends the rest must be processed");
+    assert(vmw_late(live.handle) <= late + 2 && vmw_fault(live.handle) == 0);
+    vmw_set_rest_seconds(0);
+    puts("A silent plugin rests and is back with the first block");
     kill(pid, SIGKILL); waitpid(pid, NULL, 0);
     session_close(&live);
     puts("Worker with a live parent loads and renders");

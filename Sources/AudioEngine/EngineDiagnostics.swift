@@ -32,6 +32,7 @@ struct EngineDiagnostics {
         var latency: Int
         var lateBlocks: UInt64
         var renderMicros: Double
+        var resting: Bool
         var restarts: Int
         var status: String
     }
