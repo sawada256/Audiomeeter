@@ -75,7 +75,7 @@ class PluginWorker final : public JUCEApplication, private Timer {
     }
 public:
     const String getApplicationName() override { return "AM Plugin Worker"; }
-    const String getApplicationVersion() override { return "1.1.0"; }
+    const String getApplicationVersion() override { return "1.2.0"; }
     bool moreThanOneInstanceAllowed() override { return true; }
     static void watchParent(int parent) {
         // Exit with the app. A parent that is already gone when the watch is registered
