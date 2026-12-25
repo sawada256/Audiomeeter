@@ -10,6 +10,7 @@ import AppKit
 ///   --moving                      with --demo: levels that change with every frame, to measure the cost of drawing
 ///   --check-dialogs               clicks inside and outside every dialog, prints the result and quits
 ///   --check-eq                    drags, adds, deletes and undoes EQ points with real events, then quits
+///   --settle 1000                 with --check-dialogs: milliseconds between steps, for a busy Mac
 ///   --snapshot file.png           writes the window (no screen-recording permission) and quits
 @MainActor enum UIPreview {
     static let isActive = ProcessInfo.processInfo.arguments.contains("--ui-preview")
@@ -141,7 +142,8 @@ import AppKit
     /// testing between the dialog, the backdrop and the mixer controls underneath.
     private static func checkDialogs(_ window: NSWindow) async {
         let center = DialogCenter.shared, state = AppState.shared
-        func settle() async { try? await Task.sleep(nanoseconds: 250_000_000) }
+        let pause = value("--settle").flatMap(UInt64.init) ?? 250
+        func settle() async { try? await Task.sleep(nanoseconds: pause * 1_000_000) }
         func click(_ point: NSPoint, count: Int = 1, _ down: NSEvent.EventType = .leftMouseDown, _ up: NSEvent.EventType = .leftMouseUp) {
             for type in [down, up] {
                 if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1) { window.sendEvent(event) }
@@ -151,7 +153,8 @@ import AppKit
             if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) { NSApp.postEvent(event, atStart: false) }
         }
         var failures = 0
-        func check(_ name: String, _ passed: Bool) { if !passed { failures += 1 }; print(passed ? "ok  " : "FAIL", name) }
+        // AppKit swallows the first click into a window that is not active, so using another app meanwhile fails the clicks.
+        func check(_ name: String, _ passed: Bool) { if !passed { failures += 1 }; print(passed ? "ok  " : window.isKeyWindow ? "FAIL" : "FAIL (window not active)", name) }
         window.makeKeyAndOrderFront(nil); await settle()
         let size = window.contentView?.bounds.size ?? .zero
         // Over a mixer key at the far left; it must not react while a dialog is open.
